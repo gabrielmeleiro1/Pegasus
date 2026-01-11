@@ -1,0 +1,33 @@
+# Build outputs
+pegasus
+pegasus_mt
+pegasus_basic_mt
+pegasus_simple_mt
+pegasus_final_mt
+pegasus_benchmark
+crypto_book
+build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Benchmark results
+*.csv
+
+# Object files
+*.o
+*.obj
+
+# Debug
+*.dSYM/
+
+# AI/Editor config
+CLAUDE.md
