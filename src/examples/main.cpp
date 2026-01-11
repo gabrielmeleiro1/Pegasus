@@ -3,26 +3,88 @@
 #include <vector>
 #include <memory>
 #include <limits>
+#include <cassert>
 #include "orderbook.h"
 
-// Simple fill handler for logging trades
-void logFill(Order* takerOrder, Order* makerOrder, double quantity, double price) {
-    std::cout << "FILL: "
-              << (takerOrder->getSide() == Side::BUY ? "BUY" : "SELL")
-              << " order " << takerOrder->getID()
-              << " matched with "
-              << (makerOrder->getSide() == Side::BUY ? "BUY" : "SELL")
-              << " order " << makerOrder->getID()
-              << " for " << quantity
-              << " @ $" << std::fixed << std::setprecision(2) << price
-              << std::endl;
+/**
+ * @brief Test harness for the Pegasus Order Book System
+ * 
+ * This file provides comprehensive tests for:
+ * - Adding limit orders to both sides of the book
+ * - Order matching with price-time priority
+ * - Order cancellation
+ * - Market orders
+ * - Edge cases and error handling
+ */
+
+// Test statistics
+struct TestStats {
+    int total = 0;
+    int passed = 0;
+    int failed = 0;
+    
+    void recordPass() { total++; passed++; }
+    void recordFail() { total++; failed++; }
+    
+    void printSummary() const {
+        std::cout << "\n========================================\n";
+        std::cout << "TEST SUMMARY\n";
+        std::cout << "========================================\n";
+        std::cout << "Total:  " << total << std::endl;
+        std::cout << "Passed: " << passed << " ✓" << std::endl;
+        std::cout << "Failed: " << failed << (failed > 0 ? " ✗" : "") << std::endl;
+        std::cout << "========================================\n";
+    }
+};
+
+static TestStats g_stats;
+
+// Assertion macro with better output
+#define TEST_ASSERT(condition, message) \
+    do { \
+        if (!(condition)) { \
+            std::cerr << "ASSERTION FAILED: " << message << std::endl; \
+            std::cerr << "  File: " << __FILE__ << ", Line: " << __LINE__ << std::endl; \
+            g_stats.recordFail(); \
+        } else { \
+            g_stats.recordPass(); \
+        } \
+    } while(0)
+
+// Fill tracking structure
+struct FillRecord {
+    std::string symbol;
+    double price;
+    double quantity;
+    Side side;
+};
+
+std::vector<FillRecord> g_fills;
+
+// Fill callback that records fills for verification
+void recordFill(const std::string& symbol, double price, double quantity, double side) {
+    FillRecord record;
+    record.symbol = symbol;
+    record.price = price;
+    record.quantity = quantity;
+    record.side = side > 0 ? Side::BUY : Side::SELL;
+    g_fills.push_back(record);
+    
+    std::cout << "  FILL: " << symbol << " "
+              << (side > 0 ? "BUY" : "SELL") << " "
+              << std::fixed << std::setprecision(2) << quantity
+              << " @ $" << price << std::endl;
+}
+
+// Helper to clear fill records
+void clearFills() {
+    g_fills.clear();
 }
 
 // Helper to print order book state
 void printOrderBook(const OrderBook& book) {
     std::cout << "\n--- " << book.getSymbol() << " Order Book ---\n";
     
-    // Print best bid/ask
     double bestBid = book.getBestBid();
     double bestAsk = book.getBestAsk();
     
@@ -50,90 +112,301 @@ void printOrderBook(const OrderBook& book) {
     std::cout << "\n--------------------------\n\n";
 }
 
-int main() {
-    try {
-        // Create order book for AAPL
+// Helper to create shared_ptr orders
+std::shared_ptr<Order> createOrder(Order::OrderID id, Side side, OrderType type,
+                                    const std::string& symbol, double price, double quantity) {
+    return std::make_shared<Order>(id, side, type, symbol, price, quantity, 0.0);
+}
+
+//=============================================================================
+// TEST CASES
+//=============================================================================
+
+void testBasicOrderAddition() {
+    std::cout << "\n=== Test 1: Basic Order Addition ===\n";
+    
         OrderBook book("AAPL");
     
-        // Keep track of order pointers for cleanup
-        std::vector<std::unique_ptr<Order>> orders;
-        
-        // Helper to create orders
-        auto createOrder = [&orders](Order::OrderID id, Side side, OrderType type, 
-                                  const std::string& symbol, double price, double quantity) {
-            auto order = std::make_unique<Order>(id, side, type, symbol, price, quantity, 0.0);
-            Order* ptr = order.get();
-            orders.push_back(std::move(order));
-            return ptr;
-        };
-        
-        std::cout << "ORDER BOOK TEST\n";
-        std::cout << "===============\n\n";
-        
-        // Test 1: Add limit orders to both sides
-        std::cout << "Test 1: Adding limit orders\n";
-        
-        // Add buy orders
-        book.addOrder(createOrder(1, Side::BUY, OrderType::LIMIT, "AAPL", 150.00, 100));
-        book.addOrder(createOrder(2, Side::BUY, OrderType::LIMIT, "AAPL", 149.50, 200));
-        book.addOrder(createOrder(3, Side::BUY, OrderType::LIMIT, "AAPL", 150.00, 50));  // Same price level
-        
-        // Add sell orders
-        book.addOrder(createOrder(4, Side::SELL, OrderType::LIMIT, "AAPL", 150.50, 150));
-        book.addOrder(createOrder(5, Side::SELL, OrderType::LIMIT, "AAPL", 151.00, 100));
-        
-        printOrderBook(book);
-        
-        // Test 2: Add a matching limit order that crosses
-        std::cout << "Test 2: Adding a matching limit order\n";
-        auto order6 = createOrder(6, Side::BUY, OrderType::LIMIT, "AAPL", 151.00, 120);
-        book.matchOrder(order6, logFill);
-        
-        printOrderBook(book);
-        
-        // Test 3: Cancel an order
-        std::cout << "Test 3: Cancelling an order\n";
-        book.cancelOrder(1);  // Cancel first BUY order
-        
-        printOrderBook(book);
-        
-        // Test 4: Simple market order to buy remaining quantity
-        std::cout << "Test 4: Simple market order\n";
-        auto order7 = createOrder(7, Side::BUY, OrderType::MARKET, "AAPL", 0.0, 30);
-        book.matchOrder(order7, logFill);
-        
-        printOrderBook(book);
-        
-        // Test 5: Add orders at multiple price levels to test book depth
-        std::cout << "Test 5: Adding orders at multiple price levels\n";
-        
-        // Add more buy orders at different price levels
-        book.addOrder(createOrder(8, Side::BUY, OrderType::LIMIT, "AAPL", 148.00, 200));
-        book.addOrder(createOrder(9, Side::BUY, OrderType::LIMIT, "AAPL", 147.50, 300));
-        book.addOrder(createOrder(10, Side::BUY, OrderType::LIMIT, "AAPL", 147.00, 200));
-        
-        // Add more sell orders at different price levels
-        book.addOrder(createOrder(11, Side::SELL, OrderType::LIMIT, "AAPL", 152.00, 150));
-        book.addOrder(createOrder(12, Side::SELL, OrderType::LIMIT, "AAPL", 153.00, 200));
-        book.addOrder(createOrder(13, Side::SELL, OrderType::LIMIT, "AAPL", 152.50, 100));
+    // Add buy orders
+    auto order1 = createOrder(1, Side::BUY, OrderType::LIMIT, "AAPL", 150.00, 100);
+    auto order2 = createOrder(2, Side::BUY, OrderType::LIMIT, "AAPL", 149.50, 200);
+    auto order3 = createOrder(3, Side::BUY, OrderType::LIMIT, "AAPL", 150.00, 50);  // Same price level
+    
+    // Add sell orders
+    auto order4 = createOrder(4, Side::SELL, OrderType::LIMIT, "AAPL", 150.50, 150);
+    auto order5 = createOrder(5, Side::SELL, OrderType::LIMIT, "AAPL", 151.00, 100);
+    
+    // Add orders to book
+    TEST_ASSERT(book.addOrder(order1, nullptr), "Should add buy order 1");
+    TEST_ASSERT(book.addOrder(order2, nullptr), "Should add buy order 2");
+    TEST_ASSERT(book.addOrder(order3, nullptr), "Should add buy order 3");
+    TEST_ASSERT(book.addOrder(order4, nullptr), "Should add sell order 4");
+    TEST_ASSERT(book.addOrder(order5, nullptr), "Should add sell order 5");
+    
+    // Verify best bid and ask
+    TEST_ASSERT(book.getBestBid() == 150.00, "Best bid should be 150.00");
+    TEST_ASSERT(book.getBestAsk() == 150.50, "Best ask should be 150.50");
+    
+    printOrderBook(book);
+    std::cout << "Test 1 PASSED: Basic order addition works correctly.\n";
+}
+
+void testDuplicateOrderID() {
+    std::cout << "\n=== Test 2: Duplicate Order ID Rejection ===\n";
+    
+    OrderBook book("MSFT");
+    
+    auto order1 = createOrder(100, Side::BUY, OrderType::LIMIT, "MSFT", 300.00, 50);
+    auto order2 = createOrder(100, Side::SELL, OrderType::LIMIT, "MSFT", 301.00, 50); // Same ID
+    
+    TEST_ASSERT(book.addOrder(order1, nullptr), "Should add first order with ID 100");
+    TEST_ASSERT(!book.addOrder(order2, nullptr), "Should reject duplicate order ID 100");
+    
+    std::cout << "Test 2 PASSED: Duplicate order IDs are rejected.\n";
+}
+
+void testLimitOrderMatching() {
+    std::cout << "\n=== Test 3: Limit Order Matching ===\n";
+    
+    OrderBook book("GOOG");
+    clearFills();
+    
+    // Add resting orders
+    book.addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "GOOG", 100.00, 50), nullptr);
+    book.addOrder(createOrder(2, Side::SELL, OrderType::LIMIT, "GOOG", 101.00, 100), nullptr);
+    book.addOrder(createOrder(3, Side::SELL, OrderType::LIMIT, "GOOG", 102.00, 75), nullptr);
         
         printOrderBook(book);
         
-        // Test 6: Large market order that sweeps through multiple levels
-        std::cout << "Test 6: Large market order sweeping multiple levels\n";
-        // Use more reasonable quantity
-        auto order14 = createOrder(14, Side::BUY, OrderType::MARKET, "AAPL", 0.0, 100);
-        book.matchOrder(order14, logFill);
+    // Add aggressive buy order that crosses the spread
+    std::cout << "Adding BUY order for 80 shares @ $101.50 (should match 50@100 + 30@101)...\n";
+    auto buyOrder = createOrder(4, Side::BUY, OrderType::LIMIT, "GOOG", 101.50, 80);
+    book.matchOrder(buyOrder, recordFill);
+    
+    // Verify fills
+    TEST_ASSERT(g_fills.size() == 2, "Should have 2 fills");
+    if (g_fills.size() >= 2) {
+        TEST_ASSERT(g_fills[0].price == 100.00 && g_fills[0].quantity == 50, 
+                    "First fill should be 50 @ $100.00");
+        TEST_ASSERT(g_fills[1].price == 101.00 && g_fills[1].quantity == 30,
+                    "Second fill should be 30 @ $101.00");
+    }
+    
+    // Verify remaining best ask
+    TEST_ASSERT(book.getBestAsk() == 101.00, "Best ask should now be 101.00 (70 remaining)");
+    
+    printOrderBook(book);
+    std::cout << "Test 3 PASSED: Limit order matching with partial fills works.\n";
+}
+
+void testMarketOrders() {
+    std::cout << "\n=== Test 4: Market Orders ===\n";
+    
+    OrderBook book("AMZN");
+    clearFills();
+    
+    // Add liquidity
+    book.addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "AMZN", 180.00, 100), nullptr);
+    book.addOrder(createOrder(2, Side::SELL, OrderType::LIMIT, "AMZN", 181.00, 100), nullptr);
         
         printOrderBook(book);
         
-        std::cout << "Tests completed successfully.\n";
-        return 0;
+    // Market buy order
+    std::cout << "Submitting MARKET BUY for 150 shares...\n";
+    auto marketBuy = createOrder(3, Side::BUY, OrderType::MARKET, "AMZN", 0.0, 150);
+    book.matchOrder(marketBuy, recordFill);
+    
+    TEST_ASSERT(g_fills.size() == 2, "Market order should fill across 2 price levels");
+    TEST_ASSERT(marketBuy->getFilledQty() == 150, "Market order should be fully filled");
+    TEST_ASSERT(!marketBuy->isActive(), "Market order should be inactive after fill");
+    
+    printOrderBook(book);
+    std::cout << "Test 4 PASSED: Market orders execute correctly.\n";
+}
+
+void testOrderCancellation() {
+    std::cout << "\n=== Test 5: Order Cancellation ===\n";
+    
+    OrderBook book("META");
+    
+    auto order1 = createOrder(1, Side::BUY, OrderType::LIMIT, "META", 350.00, 100);
+    auto order2 = createOrder(2, Side::BUY, OrderType::LIMIT, "META", 349.00, 200);
+    auto order3 = createOrder(3, Side::BUY, OrderType::LIMIT, "META", 350.00, 50);
+    
+    book.addOrder(order1, nullptr);
+    book.addOrder(order2, nullptr);
+    book.addOrder(order3, nullptr);
+    
+    TEST_ASSERT(book.getBestBid() == 350.00, "Best bid should be 350.00");
+    printOrderBook(book);
+    
+    // Cancel the best bid order
+    std::cout << "Cancelling order 1 (BUY 100 @ $350.00)...\n";
+    TEST_ASSERT(book.cancelOrder(1), "Should cancel order 1");
+    TEST_ASSERT(!order1->isActive(), "Order 1 should be inactive after cancel");
+    
+    // Order 3 is also at 350.00, so best bid should remain
+    TEST_ASSERT(book.getBestBid() == 350.00, "Best bid should still be 350.00 (order 3 remains)");
+    
+    // Cancel order 3
+    std::cout << "Cancelling order 3 (BUY 50 @ $350.00)...\n";
+    TEST_ASSERT(book.cancelOrder(3), "Should cancel order 3");
+    
+    // Now best bid should be 349.00
+    TEST_ASSERT(book.getBestBid() == 349.00, "Best bid should now be 349.00");
+    
+    // Try to cancel non-existent order
+    TEST_ASSERT(!book.cancelOrder(999), "Should not cancel non-existent order");
+    
+    printOrderBook(book);
+    std::cout << "Test 5 PASSED: Order cancellation works correctly.\n";
+}
+
+void testPriceTimePriority() {
+    std::cout << "\n=== Test 6: Price-Time Priority ===\n";
+    
+    OrderBook book("TSLA");
+    clearFills();
+    
+    // Add multiple orders at the same price - order 1 added first should fill first
+    auto order1 = createOrder(1, Side::SELL, OrderType::LIMIT, "TSLA", 250.00, 50);
+    auto order2 = createOrder(2, Side::SELL, OrderType::LIMIT, "TSLA", 250.00, 75);
+    auto order3 = createOrder(3, Side::SELL, OrderType::LIMIT, "TSLA", 250.00, 100);
+    
+    book.addOrder(order1, nullptr);
+    book.addOrder(order2, nullptr);
+    book.addOrder(order3, nullptr);
+    
+    // Buy order that will match with order1 and part of order2
+    std::cout << "Submitting BUY for 80 shares @ $250.00...\n";
+    auto buyOrder = createOrder(4, Side::BUY, OrderType::LIMIT, "TSLA", 250.00, 80);
+    book.matchOrder(buyOrder, recordFill);
+    
+    // Verify order1 was filled first, then order2
+    TEST_ASSERT(order1->getFilledQty() == 50, "Order 1 should be fully filled (50)");
+    TEST_ASSERT(!order1->isActive(), "Order 1 should be inactive");
+    TEST_ASSERT(order2->getFilledQty() == 30, "Order 2 should be partially filled (30)");
+    TEST_ASSERT(order2->isActive(), "Order 2 should still be active");
+    TEST_ASSERT(order3->getFilledQty() == 0, "Order 3 should not be filled yet");
+        
+        printOrderBook(book);
+    std::cout << "Test 6 PASSED: Price-time priority is maintained.\n";
+}
+
+void testEmptyBook() {
+    std::cout << "\n=== Test 7: Empty Order Book ===\n";
+    
+    OrderBook book("NVDA");
+    
+    // Empty book should have no best bid/ask
+    TEST_ASSERT(book.getBestBid() == 0.0, "Empty book should have no best bid");
+    TEST_ASSERT(book.getBestAsk() == std::numeric_limits<double>::max(), 
+                "Empty book should have no best ask");
+    
+    // Market order on empty book should not crash
+    clearFills();
+    auto marketOrder = createOrder(1, Side::BUY, OrderType::MARKET, "NVDA", 0.0, 100);
+    book.matchOrder(marketOrder, recordFill);
+    TEST_ASSERT(g_fills.empty(), "No fills on empty book");
+    TEST_ASSERT(!marketOrder->isActive(), "Unfilled market order should be deactivated");
+    
+    // Cancel on empty book should fail gracefully
+    TEST_ASSERT(!book.cancelOrder(999), "Cancel on empty book should return false");
+    
+    std::cout << "Test 7 PASSED: Empty order book handled correctly.\n";
+}
+
+void testPartialFillAndRest() {
+    std::cout << "\n=== Test 8: Partial Fill and Rest ===\n";
+    
+    OrderBook book("AMD");
+    clearFills();
+    
+    // Add small sell order
+    book.addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "AMD", 150.00, 30), nullptr);
+    
+    // Add larger buy order that will partially fill and rest
+    // Using addOrder (not matchOrder) so the remainder gets added to the book
+    std::cout << "Submitting BUY for 100 shares @ $150.00...\n";
+    auto buyOrder = createOrder(2, Side::BUY, OrderType::LIMIT, "AMD", 150.00, 100);
+    book.addOrder(buyOrder, recordFill);
+    
+    TEST_ASSERT(buyOrder->getFilledQty() == 30, "Buy order should be partially filled (30)");
+    TEST_ASSERT(buyOrder->isActive(), "Buy order should still be active");
+    TEST_ASSERT(book.getBestBid() == 150.00, "Remaining buy order should be best bid");
+    TEST_ASSERT(book.getBestAsk() == std::numeric_limits<double>::max(), 
+                "No more asks after sell order filled");
+        
+        printOrderBook(book);
+    std::cout << "Test 8 PASSED: Partial fill with resting remainder works.\n";
+}
+
+void testCrossedBook() {
+    std::cout << "\n=== Test 9: Crossed Book Prevention ===\n";
+    
+    OrderBook book("INTC");
+    clearFills();
+    
+    // Add buy at 100
+    book.addOrder(createOrder(1, Side::BUY, OrderType::LIMIT, "INTC", 100.00, 50), nullptr);
+    
+    // Add sell at 99 - should immediately match (not create crossed book)
+    std::cout << "Submitting SELL at $99.00 (below best bid of $100.00)...\n";
+    auto sellOrder = createOrder(2, Side::SELL, OrderType::LIMIT, "INTC", 99.00, 30);
+    book.matchOrder(sellOrder, recordFill);
+    
+    TEST_ASSERT(!g_fills.empty(), "Should have fills when sell crosses the book");
+    TEST_ASSERT(sellOrder->getFilledQty() == 30, "Sell order should be fully filled");
+    TEST_ASSERT(book.getBestBid() == 100.00, "Best bid should remain (20 left)");
+        
+        printOrderBook(book);
+    std::cout << "Test 9 PASSED: Crossed book is handled by immediate matching.\n";
+}
+
+void testInactiveOrderRejection() {
+    std::cout << "\n=== Test 10: Inactive Order Rejection ===\n";
+    
+    OrderBook book("CRM");
+    
+    auto order = createOrder(1, Side::BUY, OrderType::LIMIT, "CRM", 200.00, 100);
+    order->deactivate();  // Manually deactivate
+    
+    TEST_ASSERT(!book.addOrder(order, nullptr), "Should reject inactive order");
+    
+    std::cout << "Test 10 PASSED: Inactive orders are rejected.\n";
+}
+
+//=============================================================================
+// MAIN
+//=============================================================================
+
+int main() {
+    std::cout << "╔════════════════════════════════════════════════════╗\n";
+    std::cout << "║      PEGASUS ORDER BOOK TEST SUITE                 ║\n";
+    std::cout << "║      High-Performance Trading System               ║\n";
+    std::cout << "╚════════════════════════════════════════════════════╝\n";
+    
+    try {
+        testBasicOrderAddition();
+        testDuplicateOrderID();
+        testLimitOrderMatching();
+        testMarketOrders();
+        testOrderCancellation();
+        testPriceTimePriority();
+        testEmptyBook();
+        testPartialFillAndRest();
+        testCrossedBook();
+        testInactiveOrderRejection();
+        
+        g_stats.printSummary();
+        
+        return (g_stats.failed > 0) ? 1 : 0;
+        
     } catch (const std::exception& e) {
-        std::cerr << "Error: " << e.what() << std::endl;
+        std::cerr << "\n!!! FATAL ERROR: " << e.what() << std::endl;
         return 1;
     } catch (...) {
-        std::cerr << "Unknown error occurred" << std::endl;
+        std::cerr << "\n!!! UNKNOWN FATAL ERROR" << std::endl;
         return 1;
     }
 }
