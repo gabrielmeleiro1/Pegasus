@@ -131,6 +131,7 @@ const std::string BLUE = "\033[34m";
 const std::string CYAN = "\033[36m";
 const std::string BOLD = "\033[1m";
 const std::string DIM = "\033[2m";
+const std::string UNDERLINE = "\033[4m";
 
 // Function to format numbers with comma separators
 std::string formatWithCommas(double value, int precision) {
@@ -428,6 +429,10 @@ int main() {
     // Display the initial order book
     printOrderBook(book, 10);
     
+    std::cout << BOLD << "\nENHANCED MODE: All order fills will now be displayed with confirmation" << RESET << std::endl;
+    std::cout << GREEN << "✓ BUY order fills will appear in green" << RESET << std::endl;
+    std::cout << RED << "✓ SELL order fills will appear in red" << RESET << std::endl;
+    
     // Variables for simulation statistics
     int tradeCount = 0;
     double totalVolume = 0.0;
@@ -514,7 +519,7 @@ int main() {
                 }
                 
                 // Add the order and track fills through callback
-                book.addOrder(order, [&tradeCount, &totalVolume, &ordersFilled](const std::string& symbol, 
+                book.addOrder(order, [&tradeCount, &totalVolume, &ordersFilled, &order](const std::string& /* symbol */, 
                                                                double price, 
                                                                double quantity, 
                                                                double side) {
@@ -524,14 +529,12 @@ int main() {
                         tradeCount++;
                         totalVolume += quantity;
                         ordersFilled++; // Increment fill counter
-                    }
-                    
-                    // Log only some trades to reduce console output and increase performance
-                    // Use the price as a pseudo-random value for sampling trades to log
-                    if (static_cast<int>(price * 10) % 5 == 0) { // Log roughly 20% of trades
-                        std::lock_guard<std::mutex> lock(consoleMutex);
-                        std::cout << "TRADE: " << symbol << " " 
-                                  << (side > 0 ? "BUY" : "SELL") << " " 
+                        
+                        // Log all trades with fill confirmation
+                        std::string sideColor = (side > 0) ? GREEN : RED;
+                        std::cout << sideColor << BOLD << "✓ ORDER FILLED: " << RESET 
+                                  << "ID: " << order->getID() << " " 
+                                  << sideColor << (side > 0 ? "BUY" : "SELL") << RESET << " " 
                                   << std::fixed << std::setprecision(3) << quantity << " ETH @ " 
                                   << std::setprecision(2) << price << " USD" << std::endl;
                     }
