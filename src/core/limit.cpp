@@ -1,11 +1,11 @@
 #include "limit.h"
-#include <iterator>   // for std::find (if needed)
-#include <cassert>    // for assert
+#include <iterator>
+#include <cassert>
 
 Limit::Limit(double price)
     : m_price(price),
-      m_totalVolume(0.0),
       m_totalVolumeAtomic(0.0),
+      m_orderCountAtomic(0),
       m_ordersMutex()
 {
 }
@@ -13,8 +13,11 @@ Limit::Limit(double price)
 void Limit::addOrder(OrderPtr order)
 {
     if (!order) {
-        return;  // Safety check
+        return;
     }
+    
+    // Get remaining quantity for this order
+    double remainingQty = order->getRemainingQty();
     
     // Insert at the back of the FIFO list with mutex protection
     {
@@ -22,37 +25,41 @@ void Limit::addOrder(OrderPtr order)
         m_orders.push_back(order);
     }
 
-    // Increase total volume by the order's available quantity
-    double remainingQty = order->getQuantity() - order->getFilledQty();
-    updateTotalVolume(remainingQty);
+    // Update counters
+    adjustVolume(remainingQty);
+    adjustOrderCount(1);
 }
 
-void Limit::removeOrder(OrderPtr order)
+bool Limit::removeOrder(OrderPtr order)
 {
     if (!order) {
-        return;  // Safety check
+        return false;
     }
     
     bool orderFound = false;
+    double remainingQty = 0.0;
+    
     {
         std::lock_guard<std::mutex> lock(m_ordersMutex);
-        // We find the order in O(n) time in std::list.
-        // For a learning project, this is okay; in production HFT, you'd optimize this.
+        
+        // Find the order in O(n) time in std::list
         auto it = std::find(m_orders.begin(), m_orders.end(), order);
         if (it != m_orders.end()) {
-            // Erase it from the list
+            remainingQty = order->getRemainingQty();
             m_orders.erase(it);
             orderFound = true;
         }
     }
     
     if (orderFound) {
-        // Decrease total volume - only consider unfilled quantity
-        double remainingQty = order->getQuantity() - order->getFilledQty();
+        // Decrease volume and count
         if (remainingQty > 0) {
-            updateTotalVolume(-remainingQty);
+            adjustVolume(-remainingQty);
         }
+        adjustOrderCount(-1);
     }
+    
+    return orderFound;
 }
 
 Limit::OrderPtr Limit::frontOrder() const
@@ -71,4 +78,38 @@ Limit::OrderPtr Limit::backOrder() const
         return nullptr;
     }
     return m_orders.back();
+}
+
+std::vector<Limit::OrderPtr> Limit::getOrders() const
+{
+    std::lock_guard<std::mutex> lock(m_ordersMutex);
+    return std::vector<OrderPtr>(m_orders.begin(), m_orders.end());
+}
+
+void Limit::adjustVolume(double delta)
+{
+    double old_value = m_totalVolumeAtomic.load(std::memory_order_relaxed);
+    double new_value;
+    do {
+        new_value = old_value + delta;
+        // Ensure volume doesn't go negative
+        if (new_value < 0) new_value = 0;
+    } while (!m_totalVolumeAtomic.compare_exchange_weak(old_value, new_value, 
+                                                        std::memory_order_release,
+                                                        std::memory_order_relaxed));
+}
+
+void Limit::adjustOrderCount(int delta)
+{
+    if (delta > 0) {
+        m_orderCountAtomic.fetch_add(static_cast<size_t>(delta), std::memory_order_release);
+    } else if (delta < 0) {
+        size_t current = m_orderCountAtomic.load(std::memory_order_acquire);
+        size_t decrement = static_cast<size_t>(-delta);
+        if (current >= decrement) {
+            m_orderCountAtomic.fetch_sub(decrement, std::memory_order_release);
+        } else {
+            m_orderCountAtomic.store(0, std::memory_order_release);
+        }
+    }
 }

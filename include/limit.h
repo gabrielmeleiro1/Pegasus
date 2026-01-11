@@ -14,60 +14,95 @@
  * Stores a FIFO list of orders at `m_price`.
  * Add orders using addOrder() (end of list),
  * and remove orders (by pointer) using removeOrder().
+ * 
+ * Thread-safety: All public methods are thread-safe.
  */
 class Limit {
 public:
     using OrderPtr = std::shared_ptr<Order>;
     
     explicit Limit(double price);
+    
+    // Disable copying and moving (owned by OrderBook)
+    Limit(const Limit&) = delete;
+    Limit& operator=(const Limit&) = delete;
+    Limit(Limit&&) = delete;
+    Limit& operator=(Limit&&) = delete;
 
-    // Add an order at the back (FIFO)
+    /**
+     * @brief Add an order at the back (FIFO)
+     */
     void addOrder(OrderPtr order);
 
-    // Remove the specified order (if it exists) from this limit
-    void removeOrder(OrderPtr order);
+    /**
+     * @brief Remove the specified order from this limit
+     * @return true if order was found and removed
+     */
+    bool removeOrder(OrderPtr order);
 
     // Accessors
     double getPrice() const { return m_price; }
-    double getTotalVolume() const { return m_totalVolumeAtomic.load(std::memory_order_acquire); }
+    
+    /**
+     * @brief Get total volume at this price level
+     */
+    double getTotalVolume() const { 
+        return m_totalVolumeAtomic.load(std::memory_order_acquire); 
+    }
+    
+    /**
+     * @brief Get number of orders at this price level
+     */
+    size_t getOrderCount() const {
+        return m_orderCountAtomic.load(std::memory_order_acquire);
+    }
 
+    /**
+     * @brief Check if this limit has no orders
+     */
     bool empty() const { 
         std::lock_guard<std::mutex> lock(m_ordersMutex);
         return m_orders.empty(); 
     }
 
-    // Access to the FIFO list of orders
-    // (e.g., the front is the oldest)
+    /**
+     * @brief Get the first (oldest) order at this limit
+     * @return Shared pointer to the front order, or nullptr if empty
+     */
     OrderPtr frontOrder() const;
-    OrderPtr backOrder()  const;
+    
+    /**
+     * @brief Get the last (newest) order at this limit
+     * @return Shared pointer to the back order, or nullptr if empty
+     */
+    OrderPtr backOrder() const;
+    
+    /**
+     * @brief Get all orders at this limit (for snapshot purposes)
+     * @return Vector of shared pointers to orders
+     */
+    std::vector<OrderPtr> getOrders() const;
 
 private:
     double m_price;       ///< Price of this limit
-    double m_totalVolume; ///< Cache of total volume (use atomic version for thread safety)
-    std::atomic<double> m_totalVolumeAtomic; ///< Atomic version for thread safety
+    
+    // Atomic counters for thread-safe access
+    std::atomic<double> m_totalVolumeAtomic;  ///< Total volume at this level
+    std::atomic<size_t> m_orderCountAtomic;   ///< Number of orders at this level
 
     // Orders in FIFO order
-    // In production, you might store custom linked-list nodes or iterators for O(1) removal.
     mutable std::mutex m_ordersMutex; ///< Mutex for protecting the orders list
     std::list<OrderPtr> m_orders;
 
     /**
-     * @brief Adjusts m_totalVolume to reflect partial fills, cancels, etc.
-     * 
-     * Uses atomic operations for thread safety.
+     * @brief Atomically adjust total volume
      */
-    void updateTotalVolume(double change) { 
-        // Atomic add operation
-        double old_value = m_totalVolumeAtomic.load(std::memory_order_relaxed);
-        double new_value;
-        do {
-            new_value = old_value + change;
-        } while (!m_totalVolumeAtomic.compare_exchange_weak(old_value, new_value, 
-                                                          std::memory_order_release,
-                                                          std::memory_order_relaxed));
-        // Update the cached value
-        m_totalVolume = new_value;
-    }
+    void adjustVolume(double delta);
+    
+    /**
+     * @brief Atomically adjust order count
+     */
+    void adjustOrderCount(int delta);
 };
 
 #endif // LIMIT_H
