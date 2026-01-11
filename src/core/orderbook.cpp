@@ -6,10 +6,13 @@
 OrderBook::OrderBook(const std::string& symbol)
     : m_symbol(symbol)
 {
+    m_stats.symbol = symbol;
 }
 
 OrderBook::~OrderBook()
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
     // Clean up all limits
     for (auto& [price, limit] : m_bids) {
         delete limit;
@@ -18,13 +21,12 @@ OrderBook::~OrderBook()
     for (auto& [price, limit] : m_asks) {
         delete limit;
     }
-    
-    // Orders are now managed by shared_ptr
 }
 
-bool OrderBook::addOrder(OrderPtr order, 
-                         const std::function<void(const std::string&, double, double, double)>& fillCallback)
+bool OrderBook::addOrder(OrderPtr order, const FillCallback& fillCallback)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
     // Validate order
     if (!order || !order->isActive()) {
         return false;
@@ -35,20 +37,44 @@ bool OrderBook::addOrder(OrderPtr order,
         return false;
     }
     
+    // Update statistics
+    m_stats.totalOrders++;
+    
     // For market orders, immediately try to match
     if (order->getType() == OrderType::MARKET) {
-        // We don't add market orders to the book if they don't execute fully
-        // In a real exchange, this might return "rejected" status
-        return matchOrder(order, fillCallback);
+        if (order->getSide() == Side::BUY) {
+            matchBuyOrderInternal(order, fillCallback);
+        } else {
+            matchSellOrderInternal(order, fillCallback);
+        }
+        
+        // Market orders are never added to the book
+        if (!order->isFilled()) {
+            order->deactivate();
+        }
+        return true;
     }
     
-    // For limit orders, add to the book
-    addOrderToBook(order);
+    // For limit orders, try to match first, then add remainder to book
+    if (order->getSide() == Side::BUY) {
+        matchBuyOrderInternal(order, fillCallback);
+    } else {
+        matchSellOrderInternal(order, fillCallback);
+    }
+    
+    // If there's remaining quantity and order is still active, add to book
+    if (order->isActive() && order->getRemainingQty() > 0) {
+        addOrderToBook(order);
+        order->accept();
+    }
+    
     return true;
 }
 
 bool OrderBook::cancelOrder(Order::OrderID orderId)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
     auto it = m_orders.find(orderId);
     if (it == m_orders.end()) {
         return false;
@@ -59,156 +85,242 @@ bool OrderBook::cancelOrder(Order::OrderID orderId)
     // Deactivate the order
     order->deactivate();
     
+    // Update statistics
+    m_stats.totalCancels++;
+    
     // Remove from the book
     return removeOrderFromBook(order);
 }
 
-bool OrderBook::matchOrder(OrderPtr order, 
-                        const std::function<void(const std::string&, double, double, double)>& fillCallback)
+bool OrderBook::modifyOrder(Order::OrderID orderId, double newPrice, double newQuantity)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
+    auto it = m_orders.find(orderId);
+    if (it == m_orders.end()) {
+        return false;
+    }
+    
+    OrderPtr oldOrder = it->second;
+    
+    // Get current values
+    double currentPrice = oldOrder->getPrice();
+    double currentQty = oldOrder->getRemainingQty();
+    
+    // Determine new values
+    double finalPrice = (newPrice > 0) ? newPrice : currentPrice;
+    double finalQty = (newQuantity > 0) ? newQuantity : currentQty;
+    
+    // If price changed, we need to remove and re-add (loses time priority)
+    // If only quantity changed, we can modify in place
+    bool priceChanged = (std::abs(finalPrice - currentPrice) > 1e-9);
+    
+    if (priceChanged) {
+        // Remove old order
+        removeOrderFromBook(oldOrder);
+        oldOrder->deactivate();
+        
+        // Create new order (this is a cancel-replace)
+        // Note: In a real system, you'd want a new order ID for audit purposes
+        // Here we're simplifying by keeping the same ID
+        return false; // For now, require explicit cancel + new order for price changes
+    }
+    
+    // Quantity-only modification
+    if (finalQty < currentQty) {
+        // Reducing quantity is allowed
+        oldOrder->setQuantity(oldOrder->getFilledQty() + finalQty);
+        return true;
+    } else if (finalQty > currentQty) {
+        // Increasing quantity loses time priority in most exchanges
+        // For simplicity, we'll allow it but note it's not standard
+        oldOrder->setQuantity(oldOrder->getFilledQty() + finalQty);
+        return true;
+    }
+    
+    return true; // No change needed
+}
+
+bool OrderBook::matchOrder(OrderPtr order, const FillCallback& fillCallback)
+{
+    // Note: This is a public method that acquires the lock.
+    // For internal calls, use matchBuyOrder/matchSellOrder directly with lock already held.
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
     // Basic validations
     if (!order || !order->isActive()) {
         return false;
     }
     
-    // Keep track of how much of the order has been filled
-    double remainingQty = order->getQuantity() - order->getFilledQty();
-    bool orderFullyFilled = false;
-    
     if (order->getSide() == Side::BUY) {
-        // BUY order matches against ASKs
-        while (remainingQty > 0 && !m_asks.empty()) {
-            // Get the best price on the ask side
-            auto it = m_asks.begin();
-            auto limit = it->second;
-            
-            // For a limit order, check if the price is acceptable
-            if (order->getType() == OrderType::LIMIT) {
-                // For a BUY order, make sure the ask price is <= our limit price
-                if (limit->getPrice() > order->getPrice()) {
-                    break;  // No more matching prices
-                }
-            }
-            
-            // Get the first order at this limit
-            auto matchingOrder = limit->frontOrder();
-            if (!matchingOrder) {
-                // This should not happen if the book is properly maintained
-                m_asks.erase(it);
-                continue;
-            }
-            
-            // Calculate the fill quantity (minimum of remaining quantities)
-            double matchingOrderRemaining = matchingOrder->getQuantity() - matchingOrder->getFilledQty();
-            double fillQty = std::min(remainingQty, matchingOrderRemaining);
-            
-            // Execute the fill at the resting order's price
-            double fillPrice = limit->getPrice();
-            
-            // Update both orders with fill information
-            order->fillQuantity(fillQty);
-            matchingOrder->fillQuantity(fillQty);
-            
-            // Invoke the callback with fill details if provided
-            if (fillCallback) {
-                fillCallback(m_symbol, fillPrice, fillQty, order->getSide() == Side::BUY ? 1.0 : -1.0);
-            }
-            
-            // Update remaining quantity
-            remainingQty -= fillQty;
-            
-            // If the matching order is now fully filled, remove it
-            if (matchingOrder->getFilledQty() >= matchingOrder->getQuantity()) {
-                matchingOrder->deactivate();
-                removeOrderFromBook(matchingOrder);
-            }
-            
-            // If the limit is now empty, remove it
-            if (limit->empty()) {
-                m_asks.erase(it);
-            }
-            
-            // Check if our order is fully filled
-            if (remainingQty <= 0) {
-                orderFullyFilled = true;
-                break;
+        return matchBuyOrderInternal(order, fillCallback);
+    } else {
+        return matchSellOrderInternal(order, fillCallback);
+    }
+}
+
+bool OrderBook::matchBuyOrder(OrderPtr order, const FillCallback& fillCallback)
+{
+    // Public wrapper that acquires lock
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return matchBuyOrderInternal(order, fillCallback);
+}
+
+bool OrderBook::matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCallback)
+{
+    // Note: Must be called with m_mutex already held
+    
+    double remainingQty = order->getRemainingQty();
+    
+    while (remainingQty > 0 && !m_asks.empty()) {
+        // Get the best price on the ask side
+        auto it = m_asks.begin();
+        auto limit = it->second;
+        
+        // For a limit order, check if the price is acceptable
+        if (order->getType() == OrderType::LIMIT) {
+            if (limit->getPrice() > order->getPrice()) {
+                break;  // No more matching prices
             }
         }
-    } else {
-        // SELL order matches against BIDs
-        while (remainingQty > 0 && !m_bids.empty()) {
-            // Get the best price on the bid side
-            auto it = m_bids.begin();
-            auto limit = it->second;
-            
-            // For a limit order, check if the price is acceptable
-            if (order->getType() == OrderType::LIMIT) {
-                // For a SELL order, make sure the bid price is >= our limit price
-                if (limit->getPrice() < order->getPrice()) {
-                    break;  // No more matching prices
-                }
-            }
-            
-            // Get the first order at this limit
-            auto matchingOrder = limit->frontOrder();
-            if (!matchingOrder) {
-                // This should not happen if the book is properly maintained
-                m_bids.erase(it);
-                continue;
-            }
-            
-            // Calculate the fill quantity (minimum of remaining quantities)
-            double matchingOrderRemaining = matchingOrder->getQuantity() - matchingOrder->getFilledQty();
-            double fillQty = std::min(remainingQty, matchingOrderRemaining);
-            
-            // Execute the fill at the resting order's price
-            double fillPrice = limit->getPrice();
-            
-            // Update both orders with fill information
-            order->fillQuantity(fillQty);
-            matchingOrder->fillQuantity(fillQty);
-            
-            // Invoke the callback with fill details if provided
-            if (fillCallback) {
-                fillCallback(m_symbol, fillPrice, fillQty, order->getSide() == Side::BUY ? 1.0 : -1.0);
-            }
-            
-            // Update remaining quantity
-            remainingQty -= fillQty;
-            
-            // If the matching order is now fully filled, remove it
-            if (matchingOrder->getFilledQty() >= matchingOrder->getQuantity()) {
-                matchingOrder->deactivate();
-                removeOrderFromBook(matchingOrder);
-            }
-            
-            // If the limit is now empty, remove it
-            if (limit->empty()) {
-                m_bids.erase(it);
-            }
-            
-            // Check if our order is fully filled
-            if (remainingQty <= 0) {
-                orderFullyFilled = true;
-                break;
-            }
+        
+        // Get the first order at this limit
+        auto matchingOrder = limit->frontOrder();
+        if (!matchingOrder) {
+            m_asks.erase(it);
+            delete limit;
+            continue;
+        }
+        
+        // Calculate the fill quantity
+        double matchingOrderRemaining = matchingOrder->getRemainingQty();
+        double fillQty = std::min(remainingQty, matchingOrderRemaining);
+        double fillPrice = limit->getPrice();
+        
+        // Execute the fill
+        order->fillQuantity(fillQty);
+        matchingOrder->fillQuantity(fillQty);
+        
+        // Update statistics
+        m_stats.recordFill(fillPrice, fillQty);
+        
+        // Invoke the callback
+        if (fillCallback) {
+            fillCallback(m_symbol, fillPrice, fillQty, 1.0); // 1.0 = BUY
+        }
+        
+        // Update remaining quantity
+        remainingQty = order->getRemainingQty();
+        
+        // If the matching order is now fully filled, remove it from the limit
+        // (but don't call removeOrderFromBook which might delete the limit we're still using)
+        if (matchingOrder->isFilled()) {
+            matchingOrder->deactivate();
+            // Remove from orders map
+            m_orders.erase(matchingOrder->getID());
+            // Remove from limit
+            limit->removeOrder(matchingOrder);
+        }
+        
+        // Now check if the limit is empty and remove it
+        if (limit->empty()) {
+            m_asks.erase(it);
+            delete limit;
         }
     }
     
-    // If order is fully filled, we're done
-    if (orderFullyFilled || order->getFilledQty() >= order->getQuantity()) {
+    // Check if order is fully filled
+    if (order->isFilled()) {
         order->deactivate();
-        // Don't add to the book, just return success
         return true;
     }
     
-    // If this is a limit order and there's remaining quantity, add it to the book
-    if (order->getType() == OrderType::LIMIT) {
-        addOrderToBook(order);
-    } else if (order->getType() == OrderType::MARKET) {
-        // Market orders that don't fully fill are unusual
-        // In a real exchange, we'd reject them or have special handling
-        // Here we'll just mark them inactive and not add to the book
+    // For market orders that don't fully fill
+    if (order->getType() == OrderType::MARKET) {
+        order->deactivate();
+    }
+    
+    return true;
+}
+
+bool OrderBook::matchSellOrder(OrderPtr order, const FillCallback& fillCallback)
+{
+    // Public wrapper that acquires lock
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return matchSellOrderInternal(order, fillCallback);
+}
+
+bool OrderBook::matchSellOrderInternal(OrderPtr order, const FillCallback& fillCallback)
+{
+    // Note: Must be called with m_mutex already held
+    
+    double remainingQty = order->getRemainingQty();
+    
+    while (remainingQty > 0 && !m_bids.empty()) {
+        // Get the best price on the bid side
+        auto it = m_bids.begin();
+        auto limit = it->second;
+        
+        // For a limit order, check if the price is acceptable
+        if (order->getType() == OrderType::LIMIT) {
+            if (limit->getPrice() < order->getPrice()) {
+                break;  // No more matching prices
+            }
+        }
+        
+        // Get the first order at this limit
+        auto matchingOrder = limit->frontOrder();
+        if (!matchingOrder) {
+            m_bids.erase(it);
+            delete limit;
+            continue;
+        }
+        
+        // Calculate the fill quantity
+        double matchingOrderRemaining = matchingOrder->getRemainingQty();
+        double fillQty = std::min(remainingQty, matchingOrderRemaining);
+        double fillPrice = limit->getPrice();
+        
+        // Execute the fill
+        order->fillQuantity(fillQty);
+        matchingOrder->fillQuantity(fillQty);
+        
+        // Update statistics
+        m_stats.recordFill(fillPrice, fillQty);
+        
+        // Invoke the callback
+        if (fillCallback) {
+            fillCallback(m_symbol, fillPrice, fillQty, -1.0); // -1.0 = SELL
+        }
+        
+        // Update remaining quantity
+        remainingQty = order->getRemainingQty();
+        
+        // If the matching order is now fully filled, remove it from the limit
+        // (but don't call removeOrderFromBook which might delete the limit we're still using)
+        if (matchingOrder->isFilled()) {
+            matchingOrder->deactivate();
+            // Remove from orders map
+            m_orders.erase(matchingOrder->getID());
+            // Remove from limit
+            limit->removeOrder(matchingOrder);
+        }
+        
+        // Now check if the limit is empty and remove it
+        if (limit->empty()) {
+            m_bids.erase(it);
+            delete limit;
+        }
+    }
+    
+    // Check if order is fully filled
+    if (order->isFilled()) {
+        order->deactivate();
+        return true;
+    }
+    
+    // For market orders that don't fully fill
+    if (order->getType() == OrderType::MARKET) {
         order->deactivate();
     }
     
@@ -217,6 +329,7 @@ bool OrderBook::matchOrder(OrderPtr order,
 
 double OrderBook::getBestBid() const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_bids.empty()) {
         return 0.0;
     }
@@ -225,18 +338,124 @@ double OrderBook::getBestBid() const
 
 double OrderBook::getBestAsk() const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_asks.empty()) {
         return std::numeric_limits<double>::max();
     }
     return m_asks.begin()->first;
 }
 
+double OrderBook::getSpread() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_bids.empty() || m_asks.empty()) {
+        return 0.0;
+    }
+    return m_asks.begin()->first - m_bids.begin()->first;
+}
+
+double OrderBook::getMidPrice() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_bids.empty() || m_asks.empty()) {
+        return 0.0;
+    }
+    return (m_asks.begin()->first + m_bids.begin()->first) / 2.0;
+}
+
+double OrderBook::getBestBidVolume() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_bids.empty()) {
+        return 0.0;
+    }
+    return m_bids.begin()->second->getTotalVolume();
+}
+
+double OrderBook::getBestAskVolume() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_asks.empty()) {
+        return 0.0;
+    }
+    return m_asks.begin()->second->getTotalVolume();
+}
+
+size_t OrderBook::getDepth(Side side) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return (side == Side::BUY) ? m_bids.size() : m_asks.size();
+}
+
+OrderBook::OrderPtr OrderBook::getOrder(Order::OrderID orderId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_orders.find(orderId);
+    if (it != m_orders.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
+OrderBookSnapshot OrderBook::getSnapshot(size_t maxLevels) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    
+    OrderBookSnapshot snapshot;
+    snapshot.symbol = m_symbol;
+    snapshot.timestamp = std::chrono::steady_clock::now();
+    
+    // Get best bid/ask
+    snapshot.bestBid = m_bids.empty() ? 0.0 : m_bids.begin()->first;
+    snapshot.bestAsk = m_asks.empty() ? std::numeric_limits<double>::max() : m_asks.begin()->first;
+    
+    if (!m_bids.empty() && !m_asks.empty()) {
+        snapshot.spread = snapshot.bestAsk - snapshot.bestBid;
+    } else {
+        snapshot.spread = 0.0;
+    }
+    
+    // Collect bid levels
+    size_t count = 0;
+    for (const auto& [price, limit] : m_bids) {
+        if (count >= maxLevels) break;
+        PriceLevel level;
+        level.price = price;
+        level.quantity = limit->getTotalVolume();
+        level.orderCount = 0; // Would need to track this in Limit class
+        snapshot.bids.push_back(level);
+        count++;
+    }
+    
+    // Collect ask levels
+    count = 0;
+    for (const auto& [price, limit] : m_asks) {
+        if (count >= maxLevels) break;
+        PriceLevel level;
+        level.price = price;
+        level.quantity = limit->getTotalVolume();
+        level.orderCount = 0;
+        snapshot.asks.push_back(level);
+        count++;
+    }
+    
+    return snapshot;
+}
+
+void OrderBook::resetStats()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_stats = OrderBookStats();
+    m_stats.symbol = m_symbol;
+}
+
 void OrderBook::addOrderToBook(OrderPtr order)
 {
+    // Note: Must be called with m_mutex held
+    
     double price = order->getPrice();
     LimitPtr limit;
     
-    // Handle buy side
     if (order->getSide() == Side::BUY) {
         auto it = m_bids.find(price);
         if (it == m_bids.end()) {
@@ -245,9 +464,7 @@ void OrderBook::addOrderToBook(OrderPtr order)
         } else {
             limit = it->second;
         }
-    } 
-    // Handle sell side
-    else {
+    } else {
         auto it = m_asks.find(price);
         if (it == m_asks.end()) {
             limit = new Limit(price);
@@ -266,6 +483,8 @@ void OrderBook::addOrderToBook(OrderPtr order)
 
 bool OrderBook::removeOrderFromBook(OrderPtr order)
 {
+    // Note: Must be called with m_mutex held
+    
     // First, find the order in our ID map
     auto it = m_orders.find(order->getID());
     if (it == m_orders.end()) {
@@ -281,16 +500,12 @@ bool OrderBook::removeOrderFromBook(OrderPtr order)
     if (order->getSide() == Side::BUY) {
         auto limitIt = m_bids.find(price);
         if (limitIt == m_bids.end()) {
-            // This should not happen if book is properly maintained
             return false;
         }
         
         LimitPtr limit = limitIt->second;
-        
-        // Remove the order from the limit
         limit->removeOrder(order);
         
-        // If limit is now empty, remove it
         if (limit->empty()) {
             delete limit;
             m_bids.erase(limitIt);
@@ -298,16 +513,12 @@ bool OrderBook::removeOrderFromBook(OrderPtr order)
     } else {
         auto limitIt = m_asks.find(price);
         if (limitIt == m_asks.end()) {
-            // This should not happen if book is properly maintained
             return false;
         }
         
         LimitPtr limit = limitIt->second;
-        
-        // Remove the order from the limit
         limit->removeOrder(order);
         
-        // If limit is now empty, remove it
         if (limit->empty()) {
             delete limit;
             m_asks.erase(limitIt);
