@@ -22,6 +22,7 @@ src/threading/    Alternative threading examples
 src/benchmark/    Benchmark runner and helpers
 tests/            Google Test coverage
 build_scripts/    Small shell build wrappers
+docs/             Notes, comparisons, threading docs, and roadmap
 ```
 
 ## Build
