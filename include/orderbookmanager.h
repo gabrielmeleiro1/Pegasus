@@ -28,7 +28,7 @@ struct OrderAction
 {
     OrderActionType type;
     std::shared_ptr<Order> order;
-    std::function<void(const std::string&, double, double, double)> fillCallback;
+    OrderBook::ExecutionCallback executionCallback;
     Order::OrderID orderId;
 };
 
@@ -44,9 +44,9 @@ public:
     /**
      * @brief Constructor
      * 
-     * @param fillCallback Callback function to be called when an order is filled
+     * @param executionCallback Callback function to be called when an order is filled
      */
-    OrderBookManager(const std::function<void(const std::string&, double, double, double)>& fillCallback);
+    explicit OrderBookManager(const OrderBook::ExecutionCallback& executionCallback);
     
     /**
      * @brief Destructor, ensures all threads are properly shut down
@@ -121,7 +121,7 @@ private:
     std::atomic<bool> m_running;
     
     // Callback function called when an order is filled
-    std::function<void(const std::string&, double, double, double)> m_fillCallback;
+    OrderBook::ExecutionCallback m_executionCallback;
 };
 
 #endif // ORDERBOOKMANAGER_H

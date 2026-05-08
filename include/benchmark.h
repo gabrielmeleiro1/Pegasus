@@ -469,7 +469,7 @@ public:
                 
                 // Count fills
                 int fillCount = 0;
-                manager.addOrder(matchingOrders[i], [&fillCount](const std::string&, double, double, double) {
+                manager.addOrder(matchingOrders[i], [&fillCount](const Execution&) {
                     fillCount++;
                 });
                 
@@ -495,7 +495,7 @@ public:
                         
                         // Count fills
                         int fillCount = 0;
-                        manager.addOrder(matchingOrders[i], [&fillCount](const std::string&, double, double, double) {
+                        manager.addOrder(matchingOrders[i], [&fillCount](const Execution&) {
                             fillCount++;
                         });
                         

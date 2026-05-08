@@ -17,42 +17,42 @@ std::mutex consoleMutex;
 void processSymbolOrders(const std::string& symbol) {
     // Create an order book for this symbol
     OrderBook book(symbol);
-    
+
     // Simple set of test orders with predictable IDs
     const int numOrders = 10;
-    
+
     {
         std::lock_guard<std::mutex> lock(consoleMutex);
         std::cout << "Thread for " << symbol << " started" << std::endl;
     }
-    
+
     // Add a set of buy orders at different price levels
     for (int i = 0; i < numOrders; i++) {
         auto id = orderCount.fetch_add(1) + 1;
         auto order = std::make_shared<Order>(id, Side::BUY, OrderType::LIMIT, symbol, 100.0 - i, 1.0);
         book.addOrder(order);
     }
-    
+
     // Add a set of sell orders at different price levels
     for (int i = 0; i < numOrders; i++) {
         auto id = orderCount.fetch_add(1) + 1;
         auto order = std::make_shared<Order>(id, Side::SELL, OrderType::LIMIT, symbol, 101.0 + i, 1.0);
         book.addOrder(order);
     }
-    
+
     // Add a matching order that should execute
     {
         auto id = orderCount.fetch_add(1) + 1;
         auto order = std::make_shared<Order>(id, Side::BUY, OrderType::LIMIT, symbol, 101.0, 1.0);
-        
-        book.addOrder(order, [&](const std::string& sym, double price, double qty, double side) {
+
+        book.addOrder(order, [&](const Execution& execution) {
             std::lock_guard<std::mutex> lock(consoleMutex);
-            std::cout << "FILL for " << sym << ": " 
-                      << (side > 0 ? "BUY" : "SELL") << " " 
-                      << qty << " @ " << price << std::endl;
+            std::cout << "FILL for " << execution.symbol << ": "
+                      << (execution.aggressorSide == Side::BUY ? "BUY" : "SELL") << " "
+                      << execution.quantity << " @ " << execution.price << std::endl;
         });
     }
-    
+
     {
         std::lock_guard<std::mutex> lock(consoleMutex);
         std::cout << "Thread for " << symbol << " completed" << std::endl;
@@ -61,30 +61,30 @@ void processSymbolOrders(const std::string& symbol) {
 
 int main() {
     std::cout << "Starting multi-threaded order book demo" << std::endl;
-    
+
     // Define symbols
     std::vector<std::string> symbols = {"AAPL", "MSFT", "GOOG", "AMZN", "FB"};
-    
+
     // Create threads
     std::vector<std::thread> threads;
-    
+
     auto startTime = std::chrono::high_resolution_clock::now();
-    
+
     for (const auto& symbol : symbols) {
         threads.emplace_back(processSymbolOrders, symbol);
     }
-    
+
     // Wait for all threads to finish
     for (auto& thread : threads) {
         thread.join();
     }
-    
+
     auto endTime = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
-    
+
     std::cout << "All threads completed in " << duration << " ms" << std::endl;
-    std::cout << "Processed " << orderCount.load() << " orders across " 
+    std::cout << "Processed " << orderCount.load() << " orders across "
               << symbols.size() << " symbols" << std::endl;
-    
+
     return 0;
 }

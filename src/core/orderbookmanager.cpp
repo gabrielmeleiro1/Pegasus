@@ -1,8 +1,8 @@
 #include "orderbookmanager.h"
 #include <iostream>
 
-OrderBookManager::OrderBookManager(const std::function<void(const std::string&, double, double, double)>& fillCallback)
-    : m_running(true), m_fillCallback(fillCallback)
+OrderBookManager::OrderBookManager(const OrderBook::ExecutionCallback& executionCallback)
+    : m_running(true), m_executionCallback(executionCallback)
 {
 }
 
@@ -98,7 +98,7 @@ bool OrderBookManager::processOrder(std::shared_ptr<Order> order)
     // Queue the order action
     {
         std::lock_guard<std::mutex> queueLock(*m_queueMutexes[symbol]);
-        m_orderQueues[symbol].push(OrderAction{OrderActionType::ADD, order, m_fillCallback, 0});
+        m_orderQueues[symbol].push(OrderAction{OrderActionType::ADD, order, m_executionCallback, 0});
     }
     
     // Notify the symbol thread
@@ -209,7 +209,7 @@ void OrderBookManager::symbolThreadFunction(const std::string& symbol)
         if (hasAction) {
             switch (action.type) {
                 case OrderActionType::ADD:
-                    orderBook->addOrder(action.order, action.fillCallback);
+                    orderBook->addOrder(action.order, action.executionCallback);
                     break;
                     
                 case OrderActionType::CANCEL:
