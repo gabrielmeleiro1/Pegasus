@@ -157,12 +157,12 @@ std::string formatWithCommas(double value, int precision) {
 }
 
 // Handle order fills
-void logFill(const std::string& symbol, double price, double quantity, double side) {
+void logFill(const FillEvent& fill) {
     std::lock_guard<std::mutex> lock(consoleMutex);
-    std::cout << "TRADE: " << symbol << " " 
-              << (side > 0 ? "BUY" : "SELL") << " " 
-              << std::fixed << std::setprecision(3) << quantity << " ETH @ " 
-              << std::setprecision(2) << price << " USD" << std::endl;
+    std::cout << "TRADE: " << fill.symbol << " "
+              << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+              << std::fixed << std::setprecision(3) << fill.quantity << " ETH @ "
+              << std::setprecision(2) << fill.price << " USD" << std::endl;
 }
 
 // Clear the console screen
@@ -178,78 +178,27 @@ void clearScreen() {
 // Print the order book in a nicely formatted way
 // Always display exactly 10 price levels on each side for consistent layout
 void printOrderBook(OrderBook& book, int levels = 10) {
-    // Get current mid price with thread safety
-    double currentMidPrice;
-    
-    {
-        std::lock_guard<std::mutex> lock(dataMutex);
-        currentMidPrice = CryptoMarket::currentMidPrice;
-    }
-
     // Collection of book data
     std::vector<BookLevel> asks;
     std::vector<BookLevel> bids;
     
     try {
-        // Collect ask levels (around current mid price)
+        auto snapshot = book.getSnapshot(static_cast<size_t>(levels));
+
         double askTotal = 0.0;
         double askValueTotal = 0.0;
-        
-        // For each ask level, look within a certain range of the current price
-        double startAskPrice = currentMidPrice - 50.0;  // Look below current price
-        double endAskPrice = currentMidPrice + 150.0;   // Look above current price
-        
-        for (double price = startAskPrice; price <= endAskPrice; price += CryptoMarket::PRICE_STEP) {
-            // Create a dummy order to find matching limit
-            auto dummyOrder = std::make_shared<Order>(0, Side::BUY, OrderType::LIMIT, CryptoMarket::SYMBOL, price, 0.01);
-            
-            // If this dummy BUY order would match with a SELL order at this price, it means there's an ask at this price
-            bool hasOrders = false;
-            book.matchOrder(dummyOrder, [&hasOrders](const std::string&, double, double, double) {
-                hasOrders = true;
-            });
-            
-            if (hasOrders) {
-                // In a real implementation, we would have a method to get the total volume at this price level
-                // For demonstration purposes, we'll use a random value as a proxy
-                double qty = 0.5 + (static_cast<double>(rand()) / RAND_MAX) * 3.0;
-                askTotal += qty;
-                askValueTotal += (qty * price);
-                asks.push_back({price, qty, askTotal, askValueTotal});
-                
-                if (asks.size() >= static_cast<size_t>(levels)) break;
-            }
+        for (const auto& level : snapshot.asks) {
+            askTotal += level.quantity;
+            askValueTotal += level.quantity * level.price;
+            asks.push_back({level.price, level.quantity, askTotal, askValueTotal});
         }
-        
-        // Collect bid levels (around current mid price)
+
         double bidTotal = 0.0;
         double bidValueTotal = 0.0;
-        
-        // For each bid level, look within a certain range of the current price
-        double startBidPrice = currentMidPrice + 50.0;  // Look above current price
-        double endBidPrice = currentMidPrice - 150.0;   // Look below current price
-        
-        for (double price = startBidPrice; price >= endBidPrice; price -= CryptoMarket::PRICE_STEP) {
-            // Create a dummy order to find matching limit
-            auto dummyOrder = std::make_shared<Order>(0, Side::SELL, OrderType::LIMIT, CryptoMarket::SYMBOL, price, 0.01);
-            
-            // If this dummy SELL order would match with a BUY order at this price, it means there's a bid at this price
-            // We use a local callback to avoid modifying the actual order book
-            bool hasOrders = false;
-            book.matchOrder(dummyOrder, [&hasOrders](const std::string&, double, double, double) {
-                hasOrders = true;
-            });
-            
-            if (hasOrders) {
-                // In a real implementation, we would have a method to get the total volume at this price level
-                // For demonstration purposes, we'll use a random value as a proxy
-                double qty = 0.5 + (static_cast<double>(rand()) / RAND_MAX) * 3.0;
-                bidTotal += qty;
-                bidValueTotal += (qty * price);
-                bids.push_back({price, qty, bidTotal, bidValueTotal});
-                
-                if (bids.size() >= static_cast<size_t>(levels)) break;
-            }
+        for (const auto& level : snapshot.bids) {
+            bidTotal += level.quantity;
+            bidValueTotal += level.quantity * level.price;
+            bids.push_back({level.price, level.quantity, bidTotal, bidValueTotal});
         }
     } catch (const std::exception& e) {
         std::cerr << "Error collecting order book data: " << e.what() << std::endl;
@@ -519,24 +468,21 @@ int main() {
                 }
                 
                 // Add the order and track fills through callback
-                book.addOrder(order, [&tradeCount, &totalVolume, &ordersFilled, &order](const std::string& /* symbol */, 
-                                                               double price, 
-                                                               double quantity, 
-                                                               double side) {
+                book.addOrder(order, [&tradeCount, &totalVolume, &ordersFilled, &order](const FillEvent& fill) {
                     // Update trading statistics with mutex protection
                     {
                         std::lock_guard<std::mutex> lock(consoleMutex);
                         tradeCount++;
-                        totalVolume += quantity;
+                        totalVolume += fill.quantity;
                         ordersFilled++; // Increment fill counter
                         
                         // Log all trades with fill confirmation
-                        std::string sideColor = (side > 0) ? GREEN : RED;
-                        std::cout << sideColor << BOLD << "✓ ORDER FILLED: " << RESET 
-                                  << "ID: " << order->getID() << " " 
-                                  << sideColor << (side > 0 ? "BUY" : "SELL") << RESET << " " 
-                                  << std::fixed << std::setprecision(3) << quantity << " ETH @ " 
-                                  << std::setprecision(2) << price << " USD" << std::endl;
+                        std::string sideColor = (fill.takerSide == Side::BUY) ? GREEN : RED;
+                        std::cout << sideColor << BOLD << "✓ ORDER FILLED: " << RESET
+                                  << "ID: " << order->getID() << " "
+                                  << sideColor << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << RESET << " "
+                                  << std::fixed << std::setprecision(3) << fill.quantity << " ETH @ "
+                                  << std::setprecision(2) << fill.price << " USD" << std::endl;
                     }
                 });
             }

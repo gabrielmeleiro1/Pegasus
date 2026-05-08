@@ -30,13 +30,13 @@ public:
     }
     
     // Add an order to the appropriate order book
-    bool addOrder(std::shared_ptr<Order> order, 
-                  const std::function<void(const std::string&, double, double, double)>& fillCallback) {
+    bool addOrder(std::shared_ptr<Order> order, const FillCallback& fillCallback) {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_orderBooks.find(order->getSymbol());
         if (it == m_orderBooks.end()) {
-            createOrderBook(order->getSymbol());
-            it = m_orderBooks.find(order->getSymbol());
+            auto [newIt, inserted] = m_orderBooks.emplace(order->getSymbol(), std::make_unique<OrderBook>(order->getSymbol()));
+            (void)inserted;
+            it = newIt;
         }
         
         return it->second->addOrder(order, fillCallback);

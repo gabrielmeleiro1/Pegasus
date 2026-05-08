@@ -45,11 +45,11 @@ void processSymbolOrders(const std::string& symbol) {
         auto id = orderCount.fetch_add(1) + 1;
         auto order = std::make_shared<Order>(id, Side::BUY, OrderType::LIMIT, symbol, 101.0, 1.0);
         
-        book.addOrder(order, [&](const std::string& sym, double price, double qty, double side) {
+        book.addOrder(order, [&](const FillEvent& fill) {
             std::lock_guard<std::mutex> lock(consoleMutex);
-            std::cout << "FILL for " << sym << ": " 
-                      << (side > 0 ? "BUY" : "SELL") << " " 
-                      << qty << " @ " << price << std::endl;
+            std::cout << "FILL for " << fill.symbol << ": "
+                      << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+                      << fill.quantity << " @ " << fill.price << std::endl;
         });
     }
     

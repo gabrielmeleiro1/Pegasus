@@ -30,12 +30,12 @@ std::shared_ptr<Order> createRandomOrder(const std::string& symbol, unsigned int
 }
 
 // Thread-safe callback for order fills
-void logFill(const std::string& symbol, double price, double quantity, double side) {
+void logFill(const FillEvent& fill) {
     std::lock_guard<std::mutex> lock(coutMutex);
-    std::cout << "FILL: " << symbol << " " 
-              << (side > 0 ? "BUY" : "SELL") << " " 
-              << std::fixed << std::setprecision(2) << quantity << " @ " 
-              << price << std::endl;
+    std::cout << "FILL: " << fill.symbol << " "
+              << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+              << std::fixed << std::setprecision(2) << fill.quantity << " @ "
+              << fill.price << std::endl;
 }
 
 // Function to process orders for a symbol
@@ -56,12 +56,12 @@ void processSymbolOrders(const std::string& symbol, int numOrders) {
         auto order = createRandomOrder(symbol, i + 1000);
         
         // Create a thread-local callback to avoid capturing external references
-        auto callback = [symbol](const std::string&, double price, double qty, double side) {
+        auto callback = [symbol](const FillEvent& fill) {
             std::lock_guard<std::mutex> lock(coutMutex);
-            std::cout << "FILL: " << symbol << " " 
-                    << (side > 0 ? "BUY" : "SELL") << " " 
-                    << std::fixed << std::setprecision(2) << qty << " @ " 
-                    << price << std::endl;
+            std::cout << "FILL: " << symbol << " "
+                    << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+                    << std::fixed << std::setprecision(2) << fill.quantity << " @ "
+                    << fill.price << std::endl;
         };
         
         orderBook.addOrder(order, callback);

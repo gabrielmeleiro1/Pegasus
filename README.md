@@ -10,6 +10,8 @@ Pegasus is a C++17 limit order book for experimenting with matching logic, multi
 - Per-price FIFO queues through `Limit` objects.
 - `OrderBook` queries for best bid/ask, spread, mid price, depth, snapshots, and trading stats.
 - `OrderBookManager` for per-symbol threaded routing.
+- Fixed-point internal price keys for stable price-level lookup.
+- Structured `FillEvent` callbacks with taker/maker order IDs.
 - Shell build scripts, CMake build support, examples, benchmarks, and Google Test unit tests.
 
 ## Layout
@@ -80,9 +82,9 @@ auto buy = std::make_shared<Order>(
     100
 );
 
-book.addOrder(buy, [](const std::string& symbol, double price, double quantity, double side) {
-    std::cout << symbol << " fill " << quantity << " @ " << price
-              << " side=" << side << std::endl;
+book.addOrder(buy, [](const FillEvent& fill) {
+    std::cout << fill.symbol << " fill " << fill.quantity << " @ " << fill.price
+              << " taker=" << Order::sideToString(fill.takerSide) << std::endl;
 });
 
 auto snapshot = book.getSnapshot(10);

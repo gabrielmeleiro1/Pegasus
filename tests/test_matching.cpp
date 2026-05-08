@@ -11,15 +11,15 @@ protected:
     }
     
     std::unique_ptr<OrderBook> book;
-    std::vector<std::tuple<std::string, double, double, double>> fills;
+    std::vector<FillEvent> fills;
     
-    void recordFill(const std::string& symbol, double price, double qty, double side) {
-        fills.emplace_back(symbol, price, qty, side);
+    void recordFill(const FillEvent& fill) {
+        fills.push_back(fill);
     }
     
     FillCallback getFillCallback() {
-        return [this](const std::string& s, double p, double q, double sd) {
-            recordFill(s, p, q, sd);
+        return [this](const FillEvent& fill) {
+            recordFill(fill);
         };
     }
     
@@ -43,9 +43,9 @@ TEST_F(MatchingTest, BuyOrderMatchesSellOrder) {
     book->matchOrder(buyOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[0]), 100.00);  // price
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[0]), 50);      // quantity
-    EXPECT_DOUBLE_EQ(std::get<3>(fills[0]), 1.0);     // BUY side
+    EXPECT_DOUBLE_EQ(fills[0].price, 100.00);  // price
+    EXPECT_DOUBLE_EQ(fills[0].quantity, 50);      // quantity
+    EXPECT_EQ(fills[0].takerSide, Side::BUY);
     
     EXPECT_TRUE(buyOrder->isFilled());
     EXPECT_DOUBLE_EQ(book->getBestAsk(), std::numeric_limits<double>::max());
@@ -58,7 +58,7 @@ TEST_F(MatchingTest, SellOrderMatchesBuyOrder) {
     book->matchOrder(sellOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<3>(fills[0]), -1.0);    // SELL side
+    EXPECT_EQ(fills[0].takerSide, Side::SELL);
     
     EXPECT_TRUE(sellOrder->isFilled());
     EXPECT_DOUBLE_EQ(book->getBestBid(), 0.0);
@@ -71,7 +71,7 @@ TEST_F(MatchingTest, PartialFillLeaveRemainder) {
     book->matchOrder(buyOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[0]), 30);
+    EXPECT_DOUBLE_EQ(fills[0].quantity, 30);
     
     EXPECT_DOUBLE_EQ(buyOrder->getFilledQty(), 30);
     EXPECT_DOUBLE_EQ(buyOrder->getRemainingQty(), 70);
@@ -92,7 +92,7 @@ TEST_F(MatchingTest, BetterPriceMatchedFirst) {
     
     // Should match with the better price (100.00)
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[0]), 100.00);
+    EXPECT_DOUBLE_EQ(fills[0].price, 100.00);
 }
 
 TEST_F(MatchingTest, TimePriorityAtSamePrice) {
@@ -123,12 +123,12 @@ TEST_F(MatchingTest, AgressiveBuyMatchesMultipleLevels) {
     book->matchOrder(buyOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 3u);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[0]), 100.00);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[0]), 30);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[1]), 101.00);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[1]), 40);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[2]), 102.00);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[2]), 30);
+    EXPECT_DOUBLE_EQ(fills[0].price, 100.00);
+    EXPECT_DOUBLE_EQ(fills[0].quantity, 30);
+    EXPECT_DOUBLE_EQ(fills[1].price, 101.00);
+    EXPECT_DOUBLE_EQ(fills[1].quantity, 40);
+    EXPECT_DOUBLE_EQ(fills[2].price, 102.00);
+    EXPECT_DOUBLE_EQ(fills[2].quantity, 30);
     
     EXPECT_TRUE(buyOrder->isFilled());
 }
@@ -204,7 +204,7 @@ TEST_F(MatchingTest, AggressiveSellImmediatelyMatches) {
     book->addOrder(sellOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<1>(fills[0]), 100.00);  // Matches at resting order's price
+    EXPECT_DOUBLE_EQ(fills[0].price, 100.00);  // Matches at resting order's price
 }
 
 //=============================================================================
@@ -250,7 +250,7 @@ TEST_F(MatchingTest, VerySmallQuantity) {
     book->matchOrder(buyOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[0]), 0.001);
+    EXPECT_DOUBLE_EQ(fills[0].quantity, 0.001);
 }
 
 TEST_F(MatchingTest, LargeQuantity) {
@@ -260,5 +260,5 @@ TEST_F(MatchingTest, LargeQuantity) {
     book->matchOrder(buyOrder, getFillCallback());
     
     EXPECT_EQ(fills.size(), 1u);
-    EXPECT_DOUBLE_EQ(std::get<2>(fills[0]), 1000000);
+    EXPECT_DOUBLE_EQ(fills[0].quantity, 1000000);
 }

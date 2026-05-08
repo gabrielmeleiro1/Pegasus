@@ -62,18 +62,18 @@ struct FillRecord {
 std::vector<FillRecord> g_fills;
 
 // Fill callback that records fills for verification
-void recordFill(const std::string& symbol, double price, double quantity, double side) {
+void recordFill(const FillEvent& fill) {
     FillRecord record;
-    record.symbol = symbol;
-    record.price = price;
-    record.quantity = quantity;
-    record.side = side > 0 ? Side::BUY : Side::SELL;
+    record.symbol = fill.symbol;
+    record.price = fill.price;
+    record.quantity = fill.quantity;
+    record.side = fill.takerSide;
     g_fills.push_back(record);
-    
-    std::cout << "  FILL: " << symbol << " "
-              << (side > 0 ? "BUY" : "SELL") << " "
-              << std::fixed << std::setprecision(2) << quantity
-              << " @ $" << price << std::endl;
+
+    std::cout << "  FILL: " << fill.symbol << " "
+              << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+              << std::fixed << std::setprecision(2) << fill.quantity
+              << " @ $" << fill.price << std::endl;
 }
 
 // Helper to clear fill records
@@ -376,6 +376,49 @@ void testInactiveOrderRejection() {
     std::cout << "Test 10 PASSED: Inactive orders are rejected.\n";
 }
 
+void testFillEventCallback() {
+    std::cout << "\n=== Test 11: Fill Event Callback ===\n";
+
+    OrderBook book("EVENT");
+    std::vector<FillEvent> fills;
+
+    book.addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "EVENT", 10.00, 5), nullptr);
+
+    auto buyOrder = createOrder(2, Side::BUY, OrderType::LIMIT, "EVENT", 10.00, 5);
+    book.addOrder(buyOrder, [&fills](const FillEvent& fill) {
+        fills.push_back(fill);
+    });
+
+    TEST_ASSERT(fills.size() == 1, "Should receive one structured fill event");
+    if (!fills.empty()) {
+        TEST_ASSERT(fills[0].symbol == "EVENT", "Fill event should include symbol");
+        TEST_ASSERT(fills[0].takerOrderId == 2, "Fill event should include taker order ID");
+        TEST_ASSERT(fills[0].makerOrderId == 1, "Fill event should include maker order ID");
+        TEST_ASSERT(fills[0].takerSide == Side::BUY, "Fill event should include aggressor side");
+        TEST_ASSERT(fills[0].price == 10.00, "Fill event should include execution price");
+        TEST_ASSERT(fills[0].quantity == 5, "Fill event should include execution quantity");
+    }
+
+    std::cout << "Test 11 PASSED: Structured fill callback works.\n";
+}
+
+void testPriceKeyNormalization() {
+    std::cout << "\n=== Test 12: Price Key Normalization ===\n";
+
+    OrderBook book("TICKS");
+
+    double computedPrice = 0.1 + 0.2;
+    auto order1 = createOrder(1, Side::BUY, OrderType::LIMIT, "TICKS", computedPrice, 10);
+    auto order2 = createOrder(2, Side::BUY, OrderType::LIMIT, "TICKS", 0.3, 15);
+
+    TEST_ASSERT(book.addOrder(order1, nullptr), "Should add computed-price order");
+    TEST_ASSERT(book.addOrder(order2, nullptr), "Should add decimal-price order");
+    TEST_ASSERT(book.getDepth(Side::BUY) == 1, "Equivalent prices should share one price level");
+    TEST_ASSERT(book.getBestBid() == 0.3, "Best bid should normalize to the fixed price tick");
+
+    std::cout << "Test 12 PASSED: Price keys normalize equivalent prices.\n";
+}
+
 //=============================================================================
 // MAIN
 //=============================================================================
@@ -397,6 +440,8 @@ int main() {
         testPartialFillAndRest();
         testCrossedBook();
         testInactiveOrderRejection();
+        testFillEventCallback();
+        testPriceKeyNormalization();
         
         g_stats.printSummary();
         

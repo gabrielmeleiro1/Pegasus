@@ -49,6 +49,11 @@ public:
     double getTotalVolume() const { 
         return m_totalVolumeAtomic.load(std::memory_order_acquire); 
     }
+
+    /**
+     * @brief Reduce total volume after an execution at this level
+     */
+    void reduceVolume(double quantity);
     
     /**
      * @brief Get number of orders at this price level

@@ -1,7 +1,7 @@
 #include "orderbookmanager.h"
 #include <iostream>
 
-OrderBookManager::OrderBookManager(const std::function<void(const std::string&, double, double, double)>& fillCallback)
+OrderBookManager::OrderBookManager(const FillCallback& fillCallback)
     : m_running(true), m_fillCallback(fillCallback)
 {
 }

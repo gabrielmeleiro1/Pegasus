@@ -1,26 +1,19 @@
 #include "orderbook.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
+
+namespace {
+
+constexpr double PriceScale = 1000000.0;
+
+} // namespace
 
 OrderBook::OrderBook(const std::string& symbol)
     : m_symbol(symbol)
 {
     m_stats.symbol = symbol;
-}
-
-OrderBook::~OrderBook()
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    
-    // Clean up all limits
-    for (auto& [price, limit] : m_bids) {
-        delete limit;
-    }
-    
-    for (auto& [price, limit] : m_asks) {
-        delete limit;
-    }
 }
 
 bool OrderBook::addOrder(OrderPtr order, const FillCallback& fillCallback)
@@ -175,7 +168,7 @@ bool OrderBook::matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCa
     while (remainingQty > 0 && !m_asks.empty()) {
         // Get the best price on the ask side
         auto it = m_asks.begin();
-        auto limit = it->second;
+        auto* limit = it->second.get();
         
         // For a limit order, check if the price is acceptable
         if (order->getType() == OrderType::LIMIT) {
@@ -188,7 +181,6 @@ bool OrderBook::matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCa
         auto matchingOrder = limit->frontOrder();
         if (!matchingOrder) {
             m_asks.erase(it);
-            delete limit;
             continue;
         }
         
@@ -200,13 +192,22 @@ bool OrderBook::matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCa
         // Execute the fill
         order->fillQuantity(fillQty);
         matchingOrder->fillQuantity(fillQty);
+        limit->reduceVolume(fillQty);
         
         // Update statistics
         m_stats.recordFill(fillPrice, fillQty);
         
         // Invoke the callback
         if (fillCallback) {
-            fillCallback(m_symbol, fillPrice, fillQty, 1.0); // 1.0 = BUY
+            fillCallback(FillEvent{
+                m_symbol,
+                order->getID(),
+                matchingOrder->getID(),
+                order->getSide(),
+                fillPrice,
+                fillQty,
+                std::chrono::steady_clock::now()
+            });
         }
         
         // Update remaining quantity
@@ -225,7 +226,6 @@ bool OrderBook::matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCa
         // Now check if the limit is empty and remove it
         if (limit->empty()) {
             m_asks.erase(it);
-            delete limit;
         }
     }
     
@@ -259,7 +259,7 @@ bool OrderBook::matchSellOrderInternal(OrderPtr order, const FillCallback& fillC
     while (remainingQty > 0 && !m_bids.empty()) {
         // Get the best price on the bid side
         auto it = m_bids.begin();
-        auto limit = it->second;
+        auto* limit = it->second.get();
         
         // For a limit order, check if the price is acceptable
         if (order->getType() == OrderType::LIMIT) {
@@ -272,7 +272,6 @@ bool OrderBook::matchSellOrderInternal(OrderPtr order, const FillCallback& fillC
         auto matchingOrder = limit->frontOrder();
         if (!matchingOrder) {
             m_bids.erase(it);
-            delete limit;
             continue;
         }
         
@@ -284,13 +283,22 @@ bool OrderBook::matchSellOrderInternal(OrderPtr order, const FillCallback& fillC
         // Execute the fill
         order->fillQuantity(fillQty);
         matchingOrder->fillQuantity(fillQty);
+        limit->reduceVolume(fillQty);
         
         // Update statistics
         m_stats.recordFill(fillPrice, fillQty);
         
         // Invoke the callback
         if (fillCallback) {
-            fillCallback(m_symbol, fillPrice, fillQty, -1.0); // -1.0 = SELL
+            fillCallback(FillEvent{
+                m_symbol,
+                order->getID(),
+                matchingOrder->getID(),
+                order->getSide(),
+                fillPrice,
+                fillQty,
+                std::chrono::steady_clock::now()
+            });
         }
         
         // Update remaining quantity
@@ -309,7 +317,6 @@ bool OrderBook::matchSellOrderInternal(OrderPtr order, const FillCallback& fillC
         // Now check if the limit is empty and remove it
         if (limit->empty()) {
             m_bids.erase(it);
-            delete limit;
         }
     }
     
@@ -333,7 +340,7 @@ double OrderBook::getBestBid() const
     if (m_bids.empty()) {
         return 0.0;
     }
-    return m_bids.begin()->first;
+    return keyToPrice(m_bids.begin()->first);
 }
 
 double OrderBook::getBestAsk() const
@@ -342,7 +349,7 @@ double OrderBook::getBestAsk() const
     if (m_asks.empty()) {
         return std::numeric_limits<double>::max();
     }
-    return m_asks.begin()->first;
+    return keyToPrice(m_asks.begin()->first);
 }
 
 double OrderBook::getSpread() const
@@ -351,7 +358,7 @@ double OrderBook::getSpread() const
     if (m_bids.empty() || m_asks.empty()) {
         return 0.0;
     }
-    return m_asks.begin()->first - m_bids.begin()->first;
+    return keyToPrice(m_asks.begin()->first) - keyToPrice(m_bids.begin()->first);
 }
 
 double OrderBook::getMidPrice() const
@@ -360,7 +367,7 @@ double OrderBook::getMidPrice() const
     if (m_bids.empty() || m_asks.empty()) {
         return 0.0;
     }
-    return (m_asks.begin()->first + m_bids.begin()->first) / 2.0;
+    return (keyToPrice(m_asks.begin()->first) + keyToPrice(m_bids.begin()->first)) / 2.0;
 }
 
 double OrderBook::getBestBidVolume() const
@@ -406,8 +413,8 @@ OrderBookSnapshot OrderBook::getSnapshot(size_t maxLevels) const
     snapshot.timestamp = std::chrono::steady_clock::now();
     
     // Get best bid/ask
-    snapshot.bestBid = m_bids.empty() ? 0.0 : m_bids.begin()->first;
-    snapshot.bestAsk = m_asks.empty() ? std::numeric_limits<double>::max() : m_asks.begin()->first;
+    snapshot.bestBid = m_bids.empty() ? 0.0 : keyToPrice(m_bids.begin()->first);
+    snapshot.bestAsk = m_asks.empty() ? std::numeric_limits<double>::max() : keyToPrice(m_asks.begin()->first);
     
     if (!m_bids.empty() && !m_asks.empty()) {
         snapshot.spread = snapshot.bestAsk - snapshot.bestBid;
@@ -420,9 +427,9 @@ OrderBookSnapshot OrderBook::getSnapshot(size_t maxLevels) const
     for (const auto& [price, limit] : m_bids) {
         if (count >= maxLevels) break;
         PriceLevel level;
-        level.price = price;
+        level.price = keyToPrice(price);
         level.quantity = limit->getTotalVolume();
-        level.orderCount = 0; // Would need to track this in Limit class
+        level.orderCount = static_cast<int>(limit->getOrderCount());
         snapshot.bids.push_back(level);
         count++;
     }
@@ -432,9 +439,9 @@ OrderBookSnapshot OrderBook::getSnapshot(size_t maxLevels) const
     for (const auto& [price, limit] : m_asks) {
         if (count >= maxLevels) break;
         PriceLevel level;
-        level.price = price;
+        level.price = keyToPrice(price);
         level.quantity = limit->getTotalVolume();
-        level.orderCount = 0;
+        level.orderCount = static_cast<int>(limit->getOrderCount());
         snapshot.asks.push_back(level);
         count++;
     }
@@ -453,24 +460,26 @@ void OrderBook::addOrderToBook(OrderPtr order)
 {
     // Note: Must be called with m_mutex held
     
-    double price = order->getPrice();
-    LimitPtr limit;
+    PriceKey price = priceToKey(order->getPrice());
+    Limit* limit = nullptr;
     
     if (order->getSide() == Side::BUY) {
         auto it = m_bids.find(price);
         if (it == m_bids.end()) {
-            limit = new Limit(price);
-            m_bids[price] = limit;
+            auto [newIt, inserted] = m_bids.emplace(price, std::make_unique<Limit>(keyToPrice(price)));
+            (void)inserted;
+            limit = newIt->second.get();
         } else {
-            limit = it->second;
+            limit = it->second.get();
         }
     } else {
         auto it = m_asks.find(price);
         if (it == m_asks.end()) {
-            limit = new Limit(price);
-            m_asks[price] = limit;
+            auto [newIt, inserted] = m_asks.emplace(price, std::make_unique<Limit>(keyToPrice(price)));
+            (void)inserted;
+            limit = newIt->second.get();
         } else {
-            limit = it->second;
+            limit = it->second.get();
         }
     }
     
@@ -495,7 +504,7 @@ bool OrderBook::removeOrderFromBook(OrderPtr order)
     m_orders.erase(it);
     
     // Get the price limit based on side
-    double price = order->getPrice();
+    PriceKey price = priceToKey(order->getPrice());
     
     if (order->getSide() == Side::BUY) {
         auto limitIt = m_bids.find(price);
@@ -503,11 +512,9 @@ bool OrderBook::removeOrderFromBook(OrderPtr order)
             return false;
         }
         
-        LimitPtr limit = limitIt->second;
-        limit->removeOrder(order);
+        limitIt->second->removeOrder(order);
         
-        if (limit->empty()) {
-            delete limit;
+        if (limitIt->second->empty()) {
             m_bids.erase(limitIt);
         }
     } else {
@@ -516,14 +523,22 @@ bool OrderBook::removeOrderFromBook(OrderPtr order)
             return false;
         }
         
-        LimitPtr limit = limitIt->second;
-        limit->removeOrder(order);
+        limitIt->second->removeOrder(order);
         
-        if (limit->empty()) {
-            delete limit;
+        if (limitIt->second->empty()) {
             m_asks.erase(limitIt);
         }
     }
     
     return true;
+}
+
+OrderBook::PriceKey OrderBook::priceToKey(double price)
+{
+    return static_cast<PriceKey>(std::llround(price * PriceScale));
+}
+
+double OrderBook::keyToPrice(PriceKey key)
+{
+    return static_cast<double>(key) / PriceScale;
 }

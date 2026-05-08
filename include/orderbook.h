@@ -8,6 +8,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cstdint>
+#include <limits>
 #include "limit.h"
 #include "order.h"
 
@@ -80,15 +82,8 @@ struct FillEvent {
 
 /**
  * @brief Type alias for fill callback function
- * 
- * Parameters: symbol, price, quantity, side (1.0 for buy, -1.0 for sell)
  */
-using FillCallback = std::function<void(const std::string&, double, double, double)>;
-
-/**
- * @brief Type alias for extended fill callback with full event details
- */
-using ExtendedFillCallback = std::function<void(const FillEvent&)>;
+using FillCallback = std::function<void(const FillEvent&)>;
 
 /**
  * @brief OrderBook maintains a set of buy and sell orders, organized by price level.
@@ -102,11 +97,10 @@ using ExtendedFillCallback = std::function<void(const FillEvent&)>;
 class OrderBook {
 public:
     using OrderPtr = std::shared_ptr<Order>;
-    using LimitPtr = Limit*;  // Limits are still managed by the OrderBook
     using OrderMap = std::unordered_map<Order::OrderID, OrderPtr>;
     
     explicit OrderBook(const std::string& symbol);
-    ~OrderBook();
+    ~OrderBook() = default;
     
     // Delete copy/move constructors and assignment operators
     OrderBook(const OrderBook&) = delete;
@@ -252,11 +246,14 @@ public:
     const std::string& getSymbol() const { return m_symbol; }
 
 private:
+    using PriceKey = std::int64_t;
+    using LimitPtr = std::unique_ptr<Limit>;
+
     std::string m_symbol;
     
     // Maps price -> limit level
-    std::map<double, LimitPtr, std::greater<double>> m_bids; // Sorted high to low
-    std::map<double, LimitPtr> m_asks;                       // Sorted low to high
+    std::map<PriceKey, LimitPtr, std::greater<PriceKey>> m_bids; // Sorted high to low
+    std::map<PriceKey, LimitPtr> m_asks;                         // Sorted low to high
     
     // Maps order ID -> order for quick lookup
     OrderMap m_orders;
@@ -278,6 +275,9 @@ private:
     // Internal matching (must be called with m_mutex already held)
     bool matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCallback);
     bool matchSellOrderInternal(OrderPtr order, const FillCallback& fillCallback);
+
+    static PriceKey priceToKey(double price);
+    static double keyToPrice(PriceKey key);
 };
 
 #endif // ORDERBOOK_H

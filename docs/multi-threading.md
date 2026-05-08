@@ -20,7 +20,7 @@ The `OrderBookManager` class manages multiple order books across different threa
 ```cpp
 class OrderBookManager {
 public:
-    OrderBookManager(const std::function<void(const std::string&, double, double, double)>& fillCallback);
+    OrderBookManager(const FillCallback& fillCallback);
     ~OrderBookManager();
     
     bool processOrder(std::shared_ptr<Order> order);

@@ -62,6 +62,13 @@ bool Limit::removeOrder(OrderPtr order)
     return orderFound;
 }
 
+void Limit::reduceVolume(double quantity)
+{
+    if (quantity > 0.0) {
+        adjustVolume(-quantity);
+    }
+}
+
 Limit::OrderPtr Limit::frontOrder() const
 {
     std::lock_guard<std::mutex> lock(m_ordersMutex);

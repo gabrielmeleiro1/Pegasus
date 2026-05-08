@@ -28,11 +28,11 @@ std::shared_ptr<Order> createRandomOrder(const std::string& symbol, std::mt19937
 }
 
 // Callback for order fills
-void logFill(const std::string& symbol, double price, double quantity, double side) {
-    std::cout << "FILL: " << symbol << " " 
-              << (side > 0 ? "BUY" : "SELL") << " " 
-              << std::fixed << std::setprecision(2) << quantity << " @ " 
-              << price << std::endl;
+void logFill(const FillEvent& fill) {
+    std::cout << "FILL: " << fill.symbol << " "
+              << (fill.takerSide == Side::BUY ? "BUY" : "SELL") << " "
+              << std::fixed << std::setprecision(2) << fill.quantity << " @ "
+              << fill.price << std::endl;
 }
 
 int main() {

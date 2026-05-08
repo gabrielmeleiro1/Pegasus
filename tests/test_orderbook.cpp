@@ -11,15 +11,15 @@ protected:
     }
     
     std::unique_ptr<OrderBook> book;
-    std::vector<std::tuple<std::string, double, double, double>> fills;
+    std::vector<FillEvent> fills;
     
-    void recordFill(const std::string& symbol, double price, double qty, double side) {
-        fills.emplace_back(symbol, price, qty, side);
+    void recordFill(const FillEvent& fill) {
+        fills.push_back(fill);
     }
     
     FillCallback getFillCallback() {
-        return [this](const std::string& s, double p, double q, double sd) {
-            recordFill(s, p, q, sd);
+        return [this](const FillEvent& fill) {
+            recordFill(fill);
         };
     }
     
