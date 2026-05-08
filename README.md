@@ -9,14 +9,16 @@ The Pegasus Order Book System is a C++ implementation of a limit order book with
 ### Key Features
 
 - Price-time priority matching engine
-- Support for limit, market, and stop-limit orders
+- Support for limit and market orders
+- Structured execution reports with taker/maker order IDs
+- Non-mutating order book depth snapshots
 - Multiple multi-threading implementations:
   - Thread-per-symbol
   - Thread pool
   - Basic threading
   - Atomic operations
 - ETH/USD cryptocurrency order book simulation
-- Thread-safe operations with atomic counters and mutex protection
+- Per-symbol threaded routing through `OrderBookManager`
 - Performance benchmarking infrastructure
 - Interactive CLI interface
 
@@ -59,6 +61,7 @@ The Pegasus Order Book System is a C++ implementation of a limit order book with
   build_mt.sh           # Multi-threaded build
   build_benchmark.sh    # Benchmarking tool build
   build_crypto.sh       # Crypto simulation build
+  build_tests.sh        # Regression test build and run
   build_basic_mt.sh     # Basic threading build
   build_simple_mt.sh    # Thread pool build
   build_final_mt.sh     # Final implementation build
@@ -124,6 +127,11 @@ chmod +x pegasus_cli.sh
 ./crypto_book
 ```
 
+#### Regression Tests
+```bash
+./build_scripts/build_tests.sh
+```
+
 ## Performance Benchmarking
 
 The system includes a comprehensive benchmarking infrastructure to measure performance across different configurations.
@@ -165,10 +173,14 @@ The system includes a comprehensive benchmarking infrastructure to measure perfo
 - Standard library support for threads, atomics, and mutexes
 - Platform support for memory usage reporting (Linux, macOS, Windows)
 
+## Current Scope
+
+Pegasus currently implements limit and market order matching. Stop-limit orders are represented in the `OrderType` enum but are rejected by the matching engine until trigger handling is implemented.
+
 ## Performance Optimization
 
 The codebase is designed for high performance with optimizations including:
-- Lock-free operations where possible
+- Fixed-point internal price keys for stable price-level lookup
 - Memory-efficient data structures
 - Cache-friendly design
 - Multiple threading models for different workloads

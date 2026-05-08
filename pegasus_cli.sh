@@ -131,13 +131,14 @@ show_info() {
   echo
   echo -e "${YELLOW}${BOLD}Key Features:${RESET}"
   echo -e " • ${GREEN}Price-time priority matching engine${RESET}"
-  echo -e " • ${GREEN}Support for limit, market and stop orders${RESET}"
+  echo -e " • ${GREEN}Support for limit and market orders${RESET}"
+  echo -e " • ${GREEN}Structured execution reports and depth snapshots${RESET}"
   echo -e " • ${GREEN}Multiple multi-threading implementations:${RESET}"
   echo -e "   - Thread-per-symbol model"
   echo -e "   - Thread pool model"
   echo -e "   - Atomic operations"
   echo -e " • ${GREEN}Live cryptocurrency order book simulation${RESET}"
-  echo -e " • ${GREEN}Thread-safe operations with atomic counters${RESET}"
+  echo -e " • ${GREEN}Per-symbol threaded routing${RESET}"
   echo -e " • ${GREEN}Memory-efficient design${RESET}"
   echo
   echo -e "${YELLOW}${BOLD}Project Structure:${RESET}"
@@ -171,11 +172,12 @@ main_menu() {
     echo -e "  ${CYAN}3.${RESET} Build & Run Thread Pool Version"
     echo -e "  ${CYAN}4.${RESET} Build & Run Basic Threading Version"
     echo -e "  ${CYAN}5.${RESET} Build & Run ETH/USD Crypto Book Simulation"
-    echo -e "  ${CYAN}6.${RESET} Show Performance Metrics"
-    echo -e "  ${CYAN}7.${RESET} About Pegasus"
-    echo -e "  ${CYAN}8.${RESET} Exit"
+    echo -e "  ${CYAN}6.${RESET} Build & Run Regression Tests"
+    echo -e "  ${CYAN}7.${RESET} Show Performance Metrics"
+    echo -e "  ${CYAN}8.${RESET} About Pegasus"
+    echo -e "  ${CYAN}9.${RESET} Exit"
     echo
-    read -p "Enter your choice [1-8]: " choice
+    read -p "Enter your choice [1-9]: " choice
     
     case $choice in
       1) 
@@ -199,12 +201,16 @@ main_menu() {
         read -n 1 -s -r -p "Press any key to continue..."
         ;;
       6)
-        show_performance
+        build_and_run "build_tests.sh" "pegasus_orderbook_tests" "Regression Tests"
+        read -n 1 -s -r -p "Press any key to continue..."
         ;;
       7)
-        show_info
+        show_performance
         ;;
       8)
+        show_info
+        ;;
+      9)
         echo -e "\n${GREEN}Thanks for using Pegasus Order Book System! Goodbye.${RESET}"
         exit 0
         ;;

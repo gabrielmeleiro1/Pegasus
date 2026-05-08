@@ -1,0 +1,17 @@
+.DS_Store
+.idea/
+.vscode/
+
+# Build outputs
+build/
+pegasus
+pegasus_basic_mt
+pegasus_benchmark
+pegasus_final_mt
+pegasus_mt
+pegasus_orderbook_tests
+pegasus_simple_mt
+crypto_book
+
+# Benchmark exports
+*.csv
