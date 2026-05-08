@@ -54,27 +54,18 @@ public:
     double         getFilledQty() const { return m_filledQtyAtomic.load(std::memory_order_acquire); }
     bool           isActive()     const { return m_isActiveAtomic.load(std::memory_order_acquire); }
 
-    // Setters / updaters with atomic operations for thread safety
-    void setQuantity(double newQuantity)   { m_quantity = newQuantity; }
-    
     // Thread-safe fill quantity operation
     void fillQuantity(double fillAmount)   { 
-        // Use atomic operation for updating filled quantity
-        double current = m_filledQty;
+        double current = m_filledQtyAtomic.load(std::memory_order_acquire);
         double desired = current + fillAmount;
-        // Keep trying until we successfully update the value
         while (!m_filledQtyAtomic.compare_exchange_weak(current, desired)) {
-            // If compare_exchange_weak fails, current is updated with the latest value
-            // Recalculate desired based on the updated current
             desired = current + fillAmount;
         }
-        m_filledQty = desired; // Update the regular member for consistency
     }
     
     // Thread-safe deactivation
     void deactivate() { 
         m_isActiveAtomic.store(false, std::memory_order_release);
-        m_isActive = false; 
     }
 
 private:
@@ -84,13 +75,11 @@ private:
     std::string   m_symbol;
 
     double        m_price;      ///< Limit price
-    double        m_quantity;   ///< Initial quantity (remaining quantity can be derived as m_quantity - m_filledQty)
-    double        m_filledQty;  ///< How much has been filled so far (cached value, see atomic version)
+    double        m_quantity;   ///< Initial quantity (remaining quantity can be derived from m_filledQtyAtomic)
     std::atomic<double> m_filledQtyAtomic;  ///< Atomic version for thread safety
 
     double        m_stopPrice;  ///< For STOP_LIMIT; 0 if not used.
 
-    bool          m_isActive;   ///< Simple flag to indicate if order is still live (cached value, see atomic version)
     std::atomic<bool> m_isActiveAtomic;   ///< Atomic version for thread safety
 };
 

@@ -4,7 +4,6 @@
 
 Limit::Limit(double price)
     : m_price(price),
-      m_totalVolume(0.0),
       m_totalVolumeAtomic(0.0),
       m_ordersMutex()
 {
@@ -47,11 +46,17 @@ void Limit::removeOrder(OrderPtr order)
     }
     
     if (orderFound) {
-        // Decrease total volume - only consider unfilled quantity
         double remainingQty = order->getQuantity() - order->getFilledQty();
         if (remainingQty > 0) {
             updateTotalVolume(-remainingQty);
         }
+    }
+}
+
+void Limit::reduceVolume(double quantity)
+{
+    if (quantity > 0.0) {
+        updateTotalVolume(-quantity);
     }
 }
 

@@ -6,8 +6,26 @@
 #include <vector>
 #include <functional>
 #include <memory>
+#include <cstdint>
+#include <string>
 #include "limit.h"
 #include "order.h"
+
+struct PriceLevel
+{
+    double price;
+    double quantity;
+};
+
+struct Execution
+{
+    std::string symbol;
+    double price;
+    double quantity;
+    Side aggressorSide;
+    Order::OrderID takerOrderId;
+    Order::OrderID makerOrderId;
+};
 
 /**
  * @brief OrderBook maintains a set of buy and sell orders, organized by price level.
@@ -18,11 +36,11 @@
 class OrderBook {
 public:
     using OrderPtr = std::shared_ptr<Order>;
-    using LimitPtr = Limit*;  // Limits are still managed by the OrderBook
     using OrderMap = std::unordered_map<Order::OrderID, OrderPtr>;
+    using ExecutionCallback = std::function<void(const Execution&)>;
     
     explicit OrderBook(const std::string& symbol);
-    ~OrderBook();
+    ~OrderBook() = default;
     
     // Delete copy/move constructors and assignment operators
     OrderBook(const OrderBook&) = delete;
@@ -34,11 +52,10 @@ public:
      * @brief Add a new order to the book
      * 
      * @param order The order to add
-     * @param fillCallback Optional callback function to be called for each fill
+     * @param executionCallback Optional callback function to be called for each fill
      * @return true if added successfully, false otherwise
      */
-    bool addOrder(OrderPtr order, 
-                 const std::function<void(const std::string&, double, double, double)>& fillCallback = nullptr);
+    bool addOrder(OrderPtr order, const ExecutionCallback& executionCallback = nullptr);
     
     /**
      * @brief Cancel an existing order
@@ -47,19 +64,6 @@ public:
      * @return true if cancelled successfully, false if order not found
      */
     bool cancelOrder(Order::OrderID orderId);
-    
-    /**
-     * @brief Match a new order against existing orders in the book
-     * 
-     * For market orders, continues crossing until filled or no more matches.
-     * For limit orders, crosses against eligible orders and adds the remainder to the book.
-     * 
-     * @param order The order to match
-     * @param fillCallback Function called with details of each fill (may be called multiple times)
-     * @return true if order fully processed, false otherwise
-     */
-    bool matchOrder(OrderPtr order, 
-                    const std::function<void(const std::string&, double, double, double)>& fillCallback);
     
     /**
      * @brief Get current best bid price
@@ -79,20 +83,29 @@ public:
      * @brief Get symbol associated with this order book
      */
     const std::string& getSymbol() const { return m_symbol; }
+    std::vector<PriceLevel> getBidLevels(std::size_t maxLevels) const;
+    std::vector<PriceLevel> getAskLevels(std::size_t maxLevels) const;
 
 private:
+    using PriceKey = std::int64_t;
+    using LimitPtr = std::unique_ptr<Limit>;
+
     std::string m_symbol;
     
     // Maps price -> limit level
-    std::map<double, LimitPtr, std::greater<double>> m_bids; // Sorted high to low
-    std::map<double, LimitPtr> m_asks;                       // Sorted low to high
+    std::map<PriceKey, LimitPtr, std::greater<PriceKey>> m_bids; // Sorted high to low
+    std::map<PriceKey, LimitPtr> m_asks;                         // Sorted low to high
     
     // Maps order ID -> order for quick lookup
     OrderMap m_orders;
     
     // Helper methods
+    bool matchOrder(OrderPtr order, const ExecutionCallback& executionCallback);
     void addOrderToBook(OrderPtr order);
     bool removeOrderFromBook(OrderPtr order);
+    bool isSupportedOrder(const OrderPtr& order) const;
+    static PriceKey priceToKey(double price);
+    static double keyToPrice(PriceKey key);
 };
 
 #endif // ORDERBOOK_H

@@ -30,6 +30,7 @@ public:
     // Accessors
     double getPrice() const { return m_price; }
     double getTotalVolume() const { return m_totalVolumeAtomic.load(std::memory_order_acquire); }
+    void reduceVolume(double quantity);
 
     bool empty() const { 
         std::lock_guard<std::mutex> lock(m_ordersMutex);
@@ -43,7 +44,6 @@ public:
 
 private:
     double m_price;       ///< Price of this limit
-    double m_totalVolume; ///< Cache of total volume (use atomic version for thread safety)
     std::atomic<double> m_totalVolumeAtomic; ///< Atomic version for thread safety
 
     // Orders in FIFO order
@@ -65,8 +65,6 @@ private:
         } while (!m_totalVolumeAtomic.compare_exchange_weak(old_value, new_value, 
                                                           std::memory_order_release,
                                                           std::memory_order_relaxed));
-        // Update the cached value
-        m_totalVolume = new_value;
     }
 };
 
