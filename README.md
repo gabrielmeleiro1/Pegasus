@@ -4,8 +4,8 @@ Pegasus is a C++17 limit order book for experimenting with matching logic, multi
 
 ## Features
 
-- Price-time priority matching for market, limit, and stop-limit order types.
-- Time-in-force fields for GTC, IOC, FOK, and DAY orders.
+- Price-time priority matching for market and limit orders.
+- Order model fields for stop-limit orders and GTC, IOC, FOK, and DAY time-in-force values.
 - Order status tracking, fill quantity tracking, timestamps, and validation.
 - Per-price FIFO queues through `Limit` objects.
 - `OrderBook` queries for best bid/ask, spread, mid price, depth, snapshots, and trading stats.
@@ -39,6 +39,7 @@ Use the scripts for quick local builds:
 ./build_scripts/build_basic_mt.sh
 ./build_scripts/build_simple_mt.sh
 ./build_scripts/build_final_mt.sh
+./build_scripts/build_release.sh     # optimized release build of main targets
 ```
 
 Use CMake when available:
@@ -50,6 +51,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 Google Test is optional. If CMake cannot find it, the core examples and benchmark targets still build.
+CMake currently builds the main example, benchmark, ETH/USD demo, and basic/simple threading examples. The final threading demo is available through its shell script.
 
 ## Run
 
@@ -57,6 +59,9 @@ Google Test is optional. If CMake cannot find it, the core examples and benchmar
 ./pegasus
 ./pegasus_mt
 ./crypto_book
+./pegasus_basic_mt
+./pegasus_simple_mt
+./pegasus_final_mt
 ./pegasus_benchmark --benchmark=add --operations=100000 --threads=4 --symbols=10
 ```
 
@@ -96,6 +101,7 @@ Notes:
 - `addOrder()` is the normal entry point for new orders. It attempts matching before resting eligible remainder quantity.
 - `matchOrder()` is still available for direct matching flows used by examples and tests.
 - Market orders do not rest after matching.
+- Stop-limit trigger handling and IOC/FOK/DAY enforcement are not implemented yet.
 - `getSnapshot()` returns top-of-book depth, best bid/ask, spread, and timestamp.
 
 ## Benchmarks
@@ -121,4 +127,4 @@ Benchmark output includes throughput, average latency, P50/P95/P99 latency, max 
 
 ## Status
 
-This is an educational and research project, not production trading infrastructure. Good next improvements include cleaner order-type semantics, richer market-data APIs, allocator work, protocol integration, and more realistic replay/backtest tooling.
+This is an educational and research project, not production trading infrastructure. Good next improvements include stop-limit trigger handling, IOC/FOK/DAY enforcement, richer market-data APIs, allocator work, protocol integration, and more realistic replay/backtest tooling.
