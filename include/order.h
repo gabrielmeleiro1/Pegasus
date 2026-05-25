@@ -130,6 +130,11 @@ public:
         m_quantity = newQuantity; 
         updateTimestamp();
     }
+
+    void setPrice(double newPrice) {
+        m_price = newPrice;
+        updateTimestamp();
+    }
     
     /**
      * @brief Thread-safe fill quantity operation

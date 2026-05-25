@@ -54,6 +54,11 @@ public:
      * @brief Reduce total volume after an execution at this level
      */
     void reduceVolume(double quantity);
+
+    /**
+     * @brief Adjust total volume after a resting order quantity change
+     */
+    void changeVolume(double delta);
     
     /**
      * @brief Get number of orders at this price level

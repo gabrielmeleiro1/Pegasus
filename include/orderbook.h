@@ -209,7 +209,7 @@ public:
      * @brief Get total number of orders in the book
      * @return Total order count
      */
-    size_t getTotalOrderCount() const { return m_orders.size(); }
+    size_t getTotalOrderCount() const;
     
     /**
      * @brief Get an order by ID
@@ -233,7 +233,7 @@ public:
      * @brief Get trading statistics
      * @return Current statistics
      */
-    const OrderBookStats& getStats() const { return m_stats; }
+    OrderBookStats getStats() const;
     
     /**
      * @brief Reset trading statistics
@@ -265,16 +265,23 @@ private:
     mutable std::mutex m_mutex;
     
     // Helper methods
+    using FillEvents = std::vector<FillEvent>;
+
+    bool processOrderLocked(OrderPtr order, FillEvents& fillEvents);
     void addOrderToBook(OrderPtr order);
     bool removeOrderFromBook(OrderPtr order);
+    Limit* findLimitForOrder(const OrderPtr& order) const;
+    static void dispatchFillEvents(const FillEvents& fillEvents, const FillCallback& fillCallback);
     
     // Matching helpers (public versions acquire lock)
     bool matchBuyOrder(OrderPtr order, const FillCallback& fillCallback);
     bool matchSellOrder(OrderPtr order, const FillCallback& fillCallback);
     
     // Internal matching (must be called with m_mutex already held)
-    bool matchBuyOrderInternal(OrderPtr order, const FillCallback& fillCallback);
-    bool matchSellOrderInternal(OrderPtr order, const FillCallback& fillCallback);
+    bool matchBuyOrderInternal(OrderPtr order, FillEvents& fillEvents);
+    bool matchSellOrderInternal(OrderPtr order, FillEvents& fillEvents);
+    template <typename LimitMap, typename Crosses>
+    bool matchAgainst(OrderPtr order, LimitMap& oppositeBook, Crosses crosses, FillEvents& fillEvents);
 
     static PriceKey priceToKey(double price);
     static double keyToPrice(PriceKey key);

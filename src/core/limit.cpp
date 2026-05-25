@@ -37,7 +37,7 @@ bool Limit::removeOrder(OrderPtr order)
     }
     
     bool orderFound = false;
-    double remainingQty = 0.0;
+    double totalVolume = 0.0;
     
     {
         std::lock_guard<std::mutex> lock(m_ordersMutex);
@@ -45,17 +45,16 @@ bool Limit::removeOrder(OrderPtr order)
         // Find the order in O(n) time in std::list
         auto it = std::find(m_orders.begin(), m_orders.end(), order);
         if (it != m_orders.end()) {
-            remainingQty = order->getRemainingQty();
             m_orders.erase(it);
+            for (const auto& restingOrder : m_orders) {
+                totalVolume += restingOrder->getRemainingQty();
+            }
             orderFound = true;
         }
     }
     
     if (orderFound) {
-        // Decrease volume and count
-        if (remainingQty > 0) {
-            adjustVolume(-remainingQty);
-        }
+        m_totalVolumeAtomic.store(totalVolume, std::memory_order_release);
         adjustOrderCount(-1);
     }
     
@@ -67,6 +66,11 @@ void Limit::reduceVolume(double quantity)
     if (quantity > 0.0) {
         adjustVolume(-quantity);
     }
+}
+
+void Limit::changeVolume(double delta)
+{
+    adjustVolume(delta);
 }
 
 Limit::OrderPtr Limit::frontOrder() const

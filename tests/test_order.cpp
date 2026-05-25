@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "order.h"
 #include <stdexcept>
+#include <thread>
 
 class OrderTest : public ::testing::Test {
 protected:
@@ -16,7 +17,7 @@ protected:
 TEST_F(OrderTest, ConstructLimitOrder) {
     Order order(1, Side::BUY, OrderType::LIMIT, "AAPL", 150.00, 100);
     
-    EXPECT_EQ(order.getID(), 1);
+    EXPECT_EQ(order.getID(), 1u);
     EXPECT_EQ(order.getSide(), Side::BUY);
     EXPECT_EQ(order.getType(), OrderType::LIMIT);
     EXPECT_EQ(order.getSymbol(), "AAPL");
@@ -33,7 +34,7 @@ TEST_F(OrderTest, ConstructMarketOrder) {
     // Market orders don't need a valid price
     Order order(2, Side::SELL, OrderType::MARKET, "MSFT", 0.0, 50);
     
-    EXPECT_EQ(order.getID(), 2);
+    EXPECT_EQ(order.getID(), 2u);
     EXPECT_EQ(order.getSide(), Side::SELL);
     EXPECT_EQ(order.getType(), OrderType::MARKET);
     EXPECT_DOUBLE_EQ(order.getQuantity(), 50);

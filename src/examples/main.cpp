@@ -4,7 +4,10 @@
 #include <memory>
 #include <limits>
 #include <cassert>
+#include <atomic>
+#include <thread>
 #include "orderbook.h"
+#include "orderbookmanager.h"
 
 /**
  * @brief Test harness for the Pegasus Order Book System
@@ -419,6 +422,111 @@ void testPriceKeyNormalization() {
     std::cout << "Test 12 PASSED: Price keys normalize equivalent prices.\n";
 }
 
+void testModifyQuantityUpdatesBookVolume() {
+    std::cout << "\n=== Test 13: Modify Quantity Updates Book Volume ===\n";
+
+    OrderBook book("MODQ");
+    auto order = createOrder(1, Side::BUY, OrderType::LIMIT, "MODQ", 100.00, 100);
+
+    TEST_ASSERT(book.addOrder(order, nullptr), "Should add order before quantity modify");
+    TEST_ASSERT(book.getBestBidVolume() == 100, "Initial best bid volume should be 100");
+    TEST_ASSERT(book.modifyOrder(1, 0.0, 40.0), "Should reduce resting order quantity");
+    TEST_ASSERT(order->getRemainingQty() == 40, "Order remaining quantity should be 40");
+    TEST_ASSERT(book.getBestBidVolume() == 40, "Best bid volume should update after quantity reduction");
+
+    std::cout << "Test 13 PASSED: Quantity modification keeps limit volume consistent.\n";
+}
+
+void testModifyPriceReplacesAtomically() {
+    std::cout << "\n=== Test 14: Modify Price Replaces Atomically ===\n";
+
+    OrderBook book("MODP");
+    auto order1 = createOrder(1, Side::BUY, OrderType::LIMIT, "MODP", 100.00, 100);
+    auto order2 = createOrder(2, Side::BUY, OrderType::LIMIT, "MODP", 99.00, 100);
+
+    TEST_ASSERT(book.addOrder(order1, nullptr), "Should add first buy order");
+    TEST_ASSERT(book.addOrder(order2, nullptr), "Should add second buy order");
+    TEST_ASSERT(book.modifyOrder(1, 98.00, 0.0), "Price change should replace order atomically");
+
+    auto modified = book.getOrder(1);
+    TEST_ASSERT(modified != nullptr, "Modified order should remain addressable by ID");
+    if (modified) {
+        TEST_ASSERT(modified->getPrice() == 98.00, "Modified order should have new price");
+        TEST_ASSERT(modified->isActive(), "Modified order should remain active after replacement");
+        TEST_ASSERT(modified->getRemainingQty() == 100, "Modified order should preserve remaining quantity");
+    }
+    TEST_ASSERT(book.getBestBid() == 99.00, "Price replacement should lose time/price priority without deleting the order");
+
+    std::cout << "Test 14 PASSED: Price modification is atomic cancel-replace.\n";
+}
+
+void testFillCallbackCanQueryBook() {
+    std::cout << "\n=== Test 15: Fill Callback Can Query Book ===\n";
+
+    auto book = std::make_shared<OrderBook>("CALLBACK");
+    book->addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "CALLBACK", 10.00, 5), nullptr);
+
+    std::atomic<bool> completed{false};
+    std::thread worker([book, &completed]() {
+        auto buyOrder = createOrder(2, Side::BUY, OrderType::LIMIT, "CALLBACK", 10.00, 5);
+        book->addOrder(buyOrder, [book](const FillEvent&) {
+            (void)book->getBestBid();
+        });
+        completed.store(true);
+    });
+
+    for (int i = 0; i < 50 && !completed.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    TEST_ASSERT(completed.load(), "Fill callback should be invoked outside the book lock");
+    if (completed.load()) {
+        worker.join();
+    } else {
+        worker.detach();
+    }
+
+    std::cout << "Test 15 PASSED: Fill callbacks can safely query the book.\n";
+}
+
+void testMatchOrderRestsLimitRemainder() {
+    std::cout << "\n=== Test 16: Match Order Rests Limit Remainder ===\n";
+
+    OrderBook book("REST");
+    clearFills();
+
+    book.addOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "REST", 100.00, 30), nullptr);
+
+    auto buyOrder = createOrder(2, Side::BUY, OrderType::LIMIT, "REST", 100.00, 100);
+    TEST_ASSERT(book.matchOrder(buyOrder, recordFill), "matchOrder should process limit order");
+    TEST_ASSERT(buyOrder->getFilledQty() == 30, "Incoming order should fill available quantity");
+    TEST_ASSERT(buyOrder->getRemainingQty() == 70, "Incoming order should retain the remainder");
+    TEST_ASSERT(book.getBestBid() == 100.00, "Limit order remainder should rest on the book");
+    TEST_ASSERT(book.getTotalOrderCount() == 1, "Only the resting remainder should remain in the book");
+
+    std::cout << "Test 16 PASSED: matchOrder shares add/match/rest semantics.\n";
+}
+
+void testManagerShutdownDrainsQueuedWork() {
+    std::cout << "\n=== Test 17: Manager Shutdown Drains Queued Work ===\n";
+
+    std::atomic<int> fillCount{0};
+    OrderBookManager manager([&fillCount](const FillEvent&) {
+        fillCount.fetch_add(1);
+    });
+
+    TEST_ASSERT(manager.processOrder(createOrder(1, Side::SELL, OrderType::LIMIT, "DRAIN", 10.00, 5)),
+                "Should queue resting sell order");
+    TEST_ASSERT(manager.processOrder(createOrder(2, Side::BUY, OrderType::LIMIT, "DRAIN", 10.00, 5)),
+                "Should queue crossing buy order");
+
+    manager.shutdown();
+
+    TEST_ASSERT(fillCount.load() == 1, "Shutdown should drain queued matching work before joining");
+
+    std::cout << "Test 17 PASSED: Manager shutdown drains queued work.\n";
+}
+
 //=============================================================================
 // MAIN
 //=============================================================================
@@ -442,6 +550,11 @@ int main() {
         testInactiveOrderRejection();
         testFillEventCallback();
         testPriceKeyNormalization();
+        testModifyQuantityUpdatesBookVolume();
+        testModifyPriceReplacesAtomically();
+        testFillCallbackCanQueryBook();
+        testMatchOrderRestsLimitRemainder();
+        testManagerShutdownDrainsQueuedWork();
         
         g_stats.printSummary();
         
