@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <string>
 
 /**
  * @brief Enum defining the types of actions that can be performed on orders
@@ -89,36 +90,27 @@ private:
      * 
      * @param symbol Symbol this thread is responsible for
      */
-    void symbolThreadFunction(const std::string& symbol);
-    
-    /**
-     * @brief Gets or creates an OrderBook for a symbol
-     * 
-     * @param symbol Symbol to get the OrderBook for
-     * @return OrderBook* Pointer to the OrderBook
-     */
-    OrderBook* getOrCreateOrderBook(const std::string& symbol);
+    struct SymbolWorker {
+        explicit SymbolWorker(const std::string& workerSymbol);
 
-    // Map of symbols to their OrderBook instances
-    std::unordered_map<std::string, std::unique_ptr<OrderBook>> m_orderBooks;
-    
-    // Map of symbols to their processing threads
-    std::unordered_map<std::string, std::thread> m_symbolThreads;
-    
-    // Map of symbols to their order action queues
-    std::unordered_map<std::string, std::queue<OrderAction>> m_orderQueues;
-    
-    // Map of symbols to their queue mutex
-    std::unordered_map<std::string, std::unique_ptr<std::mutex>> m_queueMutexes;
-    
-    // Map of symbols to their condition variables
-    std::unordered_map<std::string, std::unique_ptr<std::condition_variable>> m_queueCondVars;
-    
-    // Mutex protecting the maps
-    std::mutex m_mapMutex;
+        std::string symbol;
+        OrderBook book;
+        std::queue<OrderAction> queue;
+        std::mutex mutex;
+        std::condition_variable condition;
+        std::thread thread;
+        bool accepting;
+        bool drainAndStop;
+    };
+
+    void symbolThreadFunction(SymbolWorker* worker);
+    SymbolWorker* getOrCreateWorkerLocked(const std::string& symbol);
+
+    std::unordered_map<std::string, std::unique_ptr<SymbolWorker>> m_workers;
+    std::mutex m_workersMutex;
     
     // Flag indicating whether the manager is running
-    std::atomic<bool> m_running;
+    std::atomic<bool> m_accepting;
     
     // Callback function called when an order is filled
     FillCallback m_fillCallback;

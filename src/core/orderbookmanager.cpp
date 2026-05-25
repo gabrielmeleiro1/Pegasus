@@ -1,8 +1,19 @@
 #include "orderbookmanager.h"
 #include <iostream>
+#include <utility>
+#include <vector>
+
+OrderBookManager::SymbolWorker::SymbolWorker(const std::string& workerSymbol)
+    : symbol(workerSymbol),
+      book(workerSymbol),
+      accepting(true),
+      drainAndStop(false)
+{
+}
 
 OrderBookManager::OrderBookManager(const FillCallback& fillCallback)
-    : m_running(true), m_fillCallback(fillCallback)
+    : m_accepting(true),
+      m_fillCallback(fillCallback)
 {
 }
 
@@ -13,215 +24,148 @@ OrderBookManager::~OrderBookManager()
 
 void OrderBookManager::shutdown()
 {
-    // First, set the running flag to false
-    m_running = false;
-    
-    // Make a copy of the symbols to avoid potential issues during shutdown
-    std::vector<std::string> symbols;
+    if (!m_accepting.exchange(false)) {
+        return;
+    }
+
+    std::vector<SymbolWorker*> workers;
     {
-        std::lock_guard<std::mutex> lock(m_mapMutex);
-        for (const auto& [symbol, _] : m_symbolThreads) {
-            symbols.push_back(symbol);
+        std::lock_guard<std::mutex> lock(m_workersMutex);
+        workers.reserve(m_workers.size());
+        for (auto& [_, worker] : m_workers) {
+            workers.push_back(worker.get());
         }
     }
-    
-    // Create shutdown actions for all symbol threads
-    for (const auto& symbol : symbols) {
-        // Safely check if the mutex and condvar exist for this symbol
+
+    for (auto* worker : workers) {
         {
-            std::lock_guard<std::mutex> lock(m_mapMutex);
-            if (m_queueMutexes.find(symbol) == m_queueMutexes.end() ||
-                m_queueCondVars.find(symbol) == m_queueCondVars.end() ||
-                m_orderQueues.find(symbol) == m_orderQueues.end()) {
-                continue;
-            }
-            
-            // Signal the thread to shut down
-            {
-                std::lock_guard<std::mutex> queueLock(*m_queueMutexes[symbol]);
-                m_orderQueues[symbol].push(OrderAction{OrderActionType::SHUTDOWN, nullptr, nullptr, 0});
-            }
-            m_queueCondVars[symbol]->notify_one();
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            worker->accepting = false;
+            worker->drainAndStop = true;
+        }
+        worker->condition.notify_one();
+    }
+
+    for (auto* worker : workers) {
+        if (worker->thread.joinable()) {
+            worker->thread.join();
         }
     }
-    
-    // Join all threads
-    for (const auto& symbol : symbols) {
-        std::thread* threadPtr = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m_mapMutex);
-            auto it = m_symbolThreads.find(symbol);
-            if (it != m_symbolThreads.end()) {
-                threadPtr = &(it->second);
-            }
-        }
-        
-        if (threadPtr && threadPtr->joinable()) {
-            std::cout << "Joining thread for symbol: " << symbol << std::endl;
-            threadPtr->join();
-        }
-    }
-    
-    // Clear all maps
+
     {
-        std::lock_guard<std::mutex> lock(m_mapMutex);
-        m_symbolThreads.clear();
-        m_orderBooks.clear();
-        m_orderQueues.clear();
-        m_queueMutexes.clear();
-        m_queueCondVars.clear();
+        std::lock_guard<std::mutex> lock(m_workersMutex);
+        m_workers.clear();
     }
 }
 
 bool OrderBookManager::processOrder(std::shared_ptr<Order> order)
 {
-    if (!m_running) {
+    if (!order || !m_accepting.load()) {
         return false;
     }
-    
-    const std::string& symbol = order->getSymbol();
-    
-    // Ensure we have an OrderBook and thread for this symbol
+
+    const std::string symbol = order->getSymbol();
+    SymbolWorker* worker = nullptr;
     {
-        std::lock_guard<std::mutex> lock(m_mapMutex);
-        if (m_symbolThreads.find(symbol) == m_symbolThreads.end()) {
-            // Create necessary structures for this symbol
-            m_orderBooks[symbol] = std::make_unique<OrderBook>(symbol);
-            m_queueMutexes[symbol] = std::make_unique<std::mutex>();
-            m_queueCondVars[symbol] = std::make_unique<std::condition_variable>();
-            
-            // Start a new thread for this symbol
-            m_symbolThreads[symbol] = std::thread(&OrderBookManager::symbolThreadFunction, this, symbol);
+        std::lock_guard<std::mutex> workersLock(m_workersMutex);
+        worker = getOrCreateWorkerLocked(symbol);
+
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (!worker->accepting) {
+            return false;
         }
+        worker->queue.push(OrderAction{OrderActionType::ADD, std::move(order), m_fillCallback, 0});
     }
-    
-    // Queue the order action
-    {
-        std::lock_guard<std::mutex> queueLock(*m_queueMutexes[symbol]);
-        m_orderQueues[symbol].push(OrderAction{OrderActionType::ADD, order, m_fillCallback, 0});
-    }
-    
-    // Notify the symbol thread
-    m_queueCondVars[symbol]->notify_one();
-    
+
+    worker->condition.notify_one();
     return true;
 }
 
 bool OrderBookManager::cancelOrder(Order::OrderID orderId, const std::string& symbol)
 {
-    if (!m_running) {
+    if (!m_accepting.load()) {
         return false;
     }
-    
-    // Ensure we have an OrderBook and thread for this symbol
+
+    SymbolWorker* worker = nullptr;
     {
-        std::lock_guard<std::mutex> lock(m_mapMutex);
-        if (m_symbolThreads.find(symbol) == m_symbolThreads.end()) {
-            // No OrderBook for this symbol, nothing to cancel
+        std::lock_guard<std::mutex> workersLock(m_workersMutex);
+        auto it = m_workers.find(symbol);
+        if (it == m_workers.end()) {
             return false;
         }
+        worker = it->second.get();
+
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (!worker->accepting) {
+            return false;
+        }
+        worker->queue.push(OrderAction{OrderActionType::CANCEL, nullptr, nullptr, orderId});
     }
-    
-    // Queue the cancel action
-    {
-        std::lock_guard<std::mutex> queueLock(*m_queueMutexes[symbol]);
-        m_orderQueues[symbol].push(OrderAction{OrderActionType::CANCEL, nullptr, nullptr, orderId});
-    }
-    
-    // Notify the symbol thread
-    m_queueCondVars[symbol]->notify_one();
-    
+
+    worker->condition.notify_one();
     return true;
 }
 
 std::string OrderBookManager::getOrderBookState(const std::string& symbol)
 {
-    std::lock_guard<std::mutex> lock(m_mapMutex);
-    
-    auto it = m_orderBooks.find(symbol);
-    if (it == m_orderBooks.end()) {
+    std::lock_guard<std::mutex> lock(m_workersMutex);
+
+    auto it = m_workers.find(symbol);
+    if (it == m_workers.end()) {
         return "No order book found for symbol: " + symbol;
     }
-    
-    // Since this is just a debugging method, we'll temporarily use a simple string
-    // In a real system, you'd want to get a proper snapshot without blocking the processing thread
-    return "Order book for " + symbol + " exists";
+
+    auto snapshot = it->second->book.getSnapshot();
+    return "Order book for " + snapshot.symbol + " exists";
 }
 
-OrderBook* OrderBookManager::getOrCreateOrderBook(const std::string& symbol)
+OrderBookManager::SymbolWorker* OrderBookManager::getOrCreateWorkerLocked(const std::string& symbol)
 {
-    std::lock_guard<std::mutex> lock(m_mapMutex);
-    
-    auto it = m_orderBooks.find(symbol);
-    if (it == m_orderBooks.end()) {
-        m_orderBooks[symbol] = std::make_unique<OrderBook>(symbol);
-        m_queueMutexes[symbol] = std::make_unique<std::mutex>();
-        m_queueCondVars[symbol] = std::make_unique<std::condition_variable>();
-        
-        // Start a new thread for this symbol
-        m_symbolThreads[symbol] = std::thread(&OrderBookManager::symbolThreadFunction, this, symbol);
+    auto it = m_workers.find(symbol);
+    if (it != m_workers.end()) {
+        return it->second.get();
     }
-    
-    return m_orderBooks[symbol].get();
+
+    auto worker = std::make_unique<SymbolWorker>(symbol);
+    auto* workerPtr = worker.get();
+    m_workers.emplace(symbol, std::move(worker));
+    workerPtr->thread = std::thread(&OrderBookManager::symbolThreadFunction, this, workerPtr);
+    return workerPtr;
 }
 
-void OrderBookManager::symbolThreadFunction(const std::string& symbol)
+void OrderBookManager::symbolThreadFunction(SymbolWorker* worker)
 {
-    std::cout << "Started thread for symbol: " << symbol << std::endl;
-    
-    // Get the OrderBook for this symbol
-    OrderBook* orderBook = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_mapMutex);
-        orderBook = m_orderBooks[symbol].get();
-    }
-    
-    if (!orderBook) {
-        std::cerr << "Error: OrderBook for symbol " << symbol << " not found!" << std::endl;
-        return;
-    }
-    
-    bool running = true;
-    
-    while (running && m_running.load()) {
+    while (true) {
         OrderAction action;
-        bool hasAction = false;
-        
-        // Wait for an action
         {
-            std::unique_lock<std::mutex> lock(*m_queueMutexes[symbol]);
-            m_queueCondVars[symbol]->wait(lock, [this, &symbol]() {
-                return !m_orderQueues[symbol].empty() || !m_running.load();
+            std::unique_lock<std::mutex> lock(worker->mutex);
+            worker->condition.wait(lock, [worker]() {
+                return !worker->queue.empty() || worker->drainAndStop;
             });
-            
-            if (!m_running.load()) {
+
+            if (worker->queue.empty() && worker->drainAndStop) {
                 break;
             }
-            
-            if (!m_orderQueues[symbol].empty()) {
-                action = m_orderQueues[symbol].front();
-                m_orderQueues[symbol].pop();
-                hasAction = true;
-            }
+
+            action = worker->queue.front();
+            worker->queue.pop();
         }
-        
-        // Process the action if we have one
-        if (hasAction) {
-            switch (action.type) {
-                case OrderActionType::ADD:
-                    orderBook->addOrder(action.order, action.fillCallback);
-                    break;
-                    
-                case OrderActionType::CANCEL:
-                    orderBook->cancelOrder(action.orderId);
-                    break;
-                    
-                case OrderActionType::SHUTDOWN:
-                    running = false;
-                    break;
-            }
+
+        switch (action.type) {
+            case OrderActionType::ADD:
+                worker->book.addOrder(action.order, action.fillCallback);
+                break;
+            case OrderActionType::CANCEL:
+                worker->book.cancelOrder(action.orderId);
+                break;
+            case OrderActionType::SHUTDOWN:
+                {
+                    std::lock_guard<std::mutex> lock(worker->mutex);
+                    worker->accepting = false;
+                    worker->drainAndStop = true;
+                }
+                break;
         }
     }
-    
-    std::cout << "Shutting down thread for symbol: " << symbol << std::endl;
 }
