@@ -20,7 +20,12 @@ g++ $CXX_FLAGS $WARNINGS -o pegasus_mt $CORE_SRC src/examples/main_mt.cpp -I inc
 
 # Build benchmark
 echo "[3/4] Building pegasus_benchmark..."
-g++ $CXX_FLAGS $WARNINGS -o pegasus_benchmark $CORE_SRC src/benchmark/benchmark_runner.cpp -I include -pthread
+g++ $CXX_FLAGS $WARNINGS -o pegasus_benchmark $CORE_SRC \
+    src/benchmark/benchmark.cpp \
+    src/benchmark/benchmark_orders.cpp \
+    src/benchmark/benchmark_results.cpp \
+    src/benchmark/benchmark_runner.cpp \
+    -I include -pthread
 
 # Build crypto simulation
 echo "[4/4] Building crypto_book..."

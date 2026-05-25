@@ -86,6 +86,9 @@ endif()
 
 if(PEGASUS_BUILD_BENCHMARKS)
     add_executable(pegasus_benchmark 
+        src/benchmark/benchmark.cpp
+        src/benchmark/benchmark_orders.cpp
+        src/benchmark/benchmark_results.cpp
         src/benchmark/benchmark_runner.cpp
     )
     target_include_directories(pegasus_benchmark PRIVATE 
@@ -120,6 +123,12 @@ if(PEGASUS_BUILD_TESTS)
             GTest::gtest 
             GTest::gtest_main
         )
+
+        if(GTest_DIR)
+            get_filename_component(GTEST_CMAKE_PARENT_DIR "${GTest_DIR}" DIRECTORY)
+            get_filename_component(GTEST_LIBRARY_DIR "${GTEST_CMAKE_PARENT_DIR}" DIRECTORY)
+            set_target_properties(pegasus_tests PROPERTIES BUILD_RPATH "${GTEST_LIBRARY_DIR}")
+        endif()
         
         include(GoogleTest)
         gtest_discover_tests(pegasus_tests)
