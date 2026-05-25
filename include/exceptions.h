@@ -2,6 +2,7 @@
 #define PEGASUS_EXCEPTIONS_H
 
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <cstdint>
 
@@ -26,7 +27,7 @@ protected:
 /**
  * @brief Exception thrown for invalid order parameters
  */
-class InvalidOrderException : public PegasusException {
+class InvalidOrderException : public std::invalid_argument {
 public:
     enum class Reason {
         INVALID_QUANTITY,
@@ -38,7 +39,7 @@ public:
     };
     
     InvalidOrderException(Reason reason, const std::string& details = "")
-        : PegasusException(buildMessage(reason, details)),
+        : std::invalid_argument(buildMessage(reason, details)),
           m_reason(reason) {}
     
     Reason getReason() const { return m_reason; }

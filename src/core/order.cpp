@@ -1,4 +1,5 @@
 #include "order.h"
+#include "exceptions.h"
 #include <stdexcept>
 
 Order::Order(OrderID id,
@@ -25,21 +26,21 @@ Order::Order(OrderID id,
 {
     // Validate order parameters
     if (quantity <= 0) {
-        throw std::invalid_argument("Order quantity must be positive");
+        throw pegasus::InvalidOrderException(pegasus::InvalidOrderException::Reason::INVALID_QUANTITY);
     }
     
     // For limit and stop-limit orders, price must be positive
     if ((type == OrderType::LIMIT || type == OrderType::STOP_LIMIT) && price <= 0) {
-        throw std::invalid_argument("Limit order price must be positive");
+        throw pegasus::InvalidOrderException(pegasus::InvalidOrderException::Reason::INVALID_PRICE);
     }
     
     // For stop-limit orders, stop price must be positive
     if (type == OrderType::STOP_LIMIT && stopPrice <= 0) {
-        throw std::invalid_argument("Stop-limit order requires a positive stop price");
+        throw pegasus::InvalidOrderException(pegasus::InvalidOrderException::Reason::INVALID_STOP_PRICE);
     }
     
     // Symbol must not be empty
     if (symbol.empty()) {
-        throw std::invalid_argument("Order symbol cannot be empty");
+        throw pegasus::InvalidOrderException(pegasus::InvalidOrderException::Reason::INVALID_SYMBOL);
     }
 }
